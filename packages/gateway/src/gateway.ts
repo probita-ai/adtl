@@ -612,7 +612,11 @@ export class AdtlGateway {
           req = await this.invoker.runRequest({ event: "tools/call", payload: requestPayload, config, context: { ...context, confirmations } });
           ran.push(...req.ran);
           const sent = callBindingHash({ event: "tools/call", phase: "request", target: route.upstream, payload: req.payload });
-          const recheck = req.blocked?.reason ?? (sent !== c.callHash ? "the call changed after it was approved" : undefined);
+          // Say why the confirmation was refused (e.g. already used), not the reason that asked for it.
+          const rejected = infoOf(req, "adtl.policy").confirmationRejected;
+          const recheck = req.blocked
+            ? (typeof rejected === "string" ? rejected : req.blocked.reason)
+            : sent !== c.callHash ? "the call changed after it was approved" : undefined;
           if (recheck !== undefined) {
             finish({ outcome: "blocked", ...stopped, approval, reason: recheck, warnings: req.warnings });
             this.log.info(`ask ${name}: approved but blocked on recheck (${recheck})`);
