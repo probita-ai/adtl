@@ -54,7 +54,7 @@ describe("session receipts", () => {
       type: "adtl.receipt.v1",
       sessionId: "mon",
       createdAt: "2026-10-22T13:00:00.000Z",
-      counts: { calls: 3, forwarded: 2, blocked: 1, asked: 0, upstreamErrors: 0, approved: 1, denied: 0 },
+      counts: { calls: 3, forwarded: 2, blocked: 1, asked: 0, upstreamErrors: 0, unknown: 0, approved: 1, denied: 0 },
       signer: w.signer.publicKey,
     });
     expect(r.calls[1]).toMatchObject({ tool: "post_comment", decision: "ask", approver: "alice", callHash: "sha256:2", label: { integrity: "untrusted", confidentiality: "public" } });

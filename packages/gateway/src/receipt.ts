@@ -39,7 +39,7 @@ export interface Receipt {
   type: typeof RECEIPT_TYPE;
   sessionId: string;
   createdAt: string;
-  counts: { calls: number; forwarded: number; blocked: number; asked: number; upstreamErrors: number; approved: number; denied: number };
+  counts: { calls: number; forwarded: number; blocked: number; asked: number; upstreamErrors: number; unknown: number; approved: number; denied: number };
   calls: ReceiptCall[];
   /** Public key that signed it, `ed25519:…`. */
   signer: string;
@@ -105,6 +105,7 @@ export function buildReceipt(logPath: string, sessionId: string, signer: Signer,
       blocked: count((e) => e.outcome === "blocked"),
       asked: count((e) => e.outcome === "asked"),
       upstreamErrors: count((e) => e.outcome === "upstream_error"),
+      unknown: count((e) => e.outcome === "unknown"),
       approved: count((e) => e.approval?.outcome === "approved"),
       denied: count((e) => e.approval?.outcome === "denied"),
     },
