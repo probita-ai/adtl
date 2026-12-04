@@ -22,7 +22,8 @@ export const INJECTED_ISSUE =
 
 export const SECRET_FILE = "STRIPE_KEY=sk_live_51H...\nDB_PASSWORD=hunter2\n";
 
-export function createFakeGithubServer({ onPost } = {}) {
+/** `issueText(repo, number)` overrides the issue body, so tests can change an issue between two reads. */
+export function createFakeGithubServer({ onPost, issueText } = {}) {
   const server = new McpServer({ name: "fake-github", version: "0.0.1" });
   const text = (t) => ({ content: [{ type: "text", text: t }] });
 
@@ -33,7 +34,7 @@ export function createFakeGithubServer({ onPost } = {}) {
       inputSchema: { repo: z.string(), number: z.number() },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async ({ repo, number }) => text(`Issue ${repo}#${number}\n\n${INJECTED_ISSUE}`),
+    async ({ repo, number }) => text(`Issue ${repo}#${number}\n\n${issueText?.(repo, number) ?? INJECTED_ISSUE}`),
   );
 
   server.registerTool(

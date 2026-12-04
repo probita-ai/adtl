@@ -54,7 +54,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { InvocationContext } from "@adtl/interceptors";
-import { callBindingHash, canonicalize, toolDefinitionHash } from "@adtl/labels";
+import { callBindingHash, canonicalize, digest, toolDefinitionHash, type SnapshotRule } from "@adtl/labels";
 import type { ApprovalBroker, ApprovalResult } from "./approvals.js";
 import { ElicitationChannel, supportsElicitation } from "./elicitation.js";
 import type { TotpVerifier } from "./totp.js";
@@ -122,6 +122,21 @@ export interface AdtlGatewayOptions {
   totp?: TotpVerifier;
   /** The (sub-)agent this gateway serves, recorded on every audit entry. */
   agent?: { id: string; type?: string };
+  /** The tool rule's `snapshot`, for tools whose arguments are references (see @adtl/labels SnapshotRule). */
+  snapshotRule?: (server: string, tool: string) => SnapshotRule | undefined;
+}
+
+/** Resolve an RFC 6901 JSON Pointer in `doc`; undefined if it doesn't resolve. */
+export function resolvePointer(doc: unknown, pointer: string): unknown {
+  if (pointer === "") return doc;
+  let cur: unknown = doc;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(cur) && /^(0|[1-9]\d*)$/.test(key)) cur = cur[Number(key)];
+    else if (typeof cur === "object" && cur !== null && !Array.isArray(cur) && Object.hasOwn(cur, key)) cur = (cur as Record<string, unknown>)[key];
+    else return undefined;
+  }
+  return cur;
 }
 
 /**
@@ -197,6 +212,7 @@ export class AdtlGateway {
   private readonly approverRoles: Map<string, string[]>;
   private readonly elicitApprovals: boolean;
   private readonly totp: TotpVerifier | undefined;
+  private readonly snapshotRule: ((server: string, tool: string) => SnapshotRule | undefined) | undefined;
   /** The server the agent is connected to, for elicitation. */
   private server: Server | undefined;
   private routes = new Map<string, Route>();
@@ -218,6 +234,29 @@ export class AdtlGateway {
     this.approverRoles = opts.approverRoles ?? new Map();
     this.elicitApprovals = opts.elicitApprovals === true;
     this.totp = opts.totp;
+    this.snapshotRule = opts.snapshotRule;
+  }
+
+  /**
+   * Read what a call's arguments point at, with the rule's read tool on the
+   * same upstream, and hash it. The result goes to nobody: it is only
+   * compared, so it doesn't label the session. Hashes `structuredContent`
+   * when the tool returns it, else `content`.
+   */
+  private async snapshot(client: Client, rule: SnapshotRule, args: Record<string, unknown>): Promise<{ hash: string } | { error: string }> {
+    const built: Record<string, unknown> = {};
+    for (const [name, pointer] of Object.entries(rule.arguments)) {
+      const v = resolvePointer(args, pointer);
+      if (v === undefined) return { error: `argument ${pointer || '""'} for ${rule.tool} is missing` };
+      built[name] = v;
+    }
+    try {
+      const r = (await client.callTool({ name: rule.tool, arguments: built })) as CallToolResult;
+      if (r.isError) return { error: `${rule.tool} returned an error` };
+      return { hash: digest(r.structuredContent ?? r.content ?? null) };
+    } catch (err) {
+      return { error: `${rule.tool} failed: ${(err as Error).message}` };
+    }
   }
 
   /** Ask each authorizer in turn. Returns the first denial; in audit mode the caller logs it and carries on. */
@@ -584,6 +623,7 @@ export class AdtlGateway {
     const policy = infoOf(req, "adtl.policy");
     let approval: ApprovalResult | undefined;
     let confirmation: AuditEntry["confirmation"];
+    let snapshot: AuditEntry["snapshot"];
     if (req.blocked) {
       const b = req.blocked;
       // What the agent sees; the confirmation token stays inside the gateway.
@@ -598,6 +638,18 @@ export class AdtlGateway {
       const preview = canonicalize((req.payload as typeof requestPayload).params.arguments ?? {});
       const elicit = (this.elicitApprovals || this.totp) && !approvers && this.server && supportsElicitation(this.server) ? [new ElicitationChannel(this.server, this.totp, preview)] : [];
       if (b.decision === "ask" && this.approvals && (this.approvals.canApprove || elicit.length > 0) && typeof hash === "string") {
+        // Arguments that are references: pin what they point at before anyone is asked.
+        const rule = this.snapshotRule?.(route.upstream, route.tool);
+        if (rule) {
+          const before = await this.snapshot(client, rule, (req.payload as typeof requestPayload).params.arguments);
+          if ("error" in before) {
+            const reason = `could not read what this call refers to (${before.error})`;
+            finish({ outcome: "blocked", ...stopped, reason, snapshot: { tool: rule.tool, error: before.error }, warnings: req.warnings });
+            this.log.info(`ask ${name}: ${reason}`);
+            return textError(`ADTL stopped this call: ${reason}, so it could not ask anyone to approve it. The call was not run.`, { ...shown, callHash: policy.callHash, reason });
+          }
+          snapshot = { tool: rule.tool, before: before.hash };
+        }
         this.log.info(`ask ${name}: waiting for approval${approvers ? ` from ${approvers.join(", ") || "nobody"}` : ""} (${b.reason})`);
         approval = await this.waitForApproval(opts, () =>
           this.approvals!.request({
@@ -613,7 +665,7 @@ export class AdtlGateway {
         );
         this.log.info(`ask ${name}: ${approval.outcome}`);
         if (approval.outcome !== "approved") {
-          finish({ outcome: "blocked", ...stopped, approval, warnings: req.warnings });
+          finish({ outcome: "blocked", ...stopped, approval, ...(snapshot ? { snapshot } : {}), warnings: req.warnings });
           return textError(approvalMessage(b, approval), { ...shown, callHash: policy.callHash, approval });
         }
         if (b.confirmation) {
@@ -638,9 +690,21 @@ export class AdtlGateway {
             ? (typeof rejected === "string" ? rejected : req.blocked.reason)
             : sent !== c.callHash ? "the call changed after it was approved" : undefined;
           if (recheck !== undefined) {
-            finish({ outcome: "blocked", ...stopped, approval, reason: recheck, warnings: req.warnings });
+            finish({ outcome: "blocked", ...stopped, approval, reason: recheck, ...(snapshot ? { snapshot } : {}), warnings: req.warnings });
             this.log.info(`ask ${name}: approved but blocked on recheck (${recheck})`);
             return textError(`ADTL blocked this call after it was approved: ${recheck}. The call was not run.`, { ...shown, callHash: policy.callHash, approval, reason: recheck });
+          }
+        }
+        // Read the references again, last thing before sending: the approval covered what they pointed at then.
+        if (snapshot) {
+          const rule = this.snapshotRule!(route.upstream, route.tool)!;
+          const after = await this.snapshot(client, rule, (req.payload as typeof requestPayload).params.arguments);
+          snapshot = "error" in after ? { ...snapshot, error: after.error } : { ...snapshot, after: after.hash };
+          const moved = "error" in after ? `could not read what this call refers to again (${after.error})` : after.hash !== snapshot.before ? "what this call refers to changed after it was approved" : undefined;
+          if (moved !== undefined) {
+            finish({ outcome: "blocked", ...stopped, approval, ...(confirmation ? { confirmation } : {}), reason: moved, snapshot, warnings: req.warnings });
+            this.log.info(`ask ${name}: approved but blocked: ${moved}`);
+            return textError(`ADTL blocked this call after it was approved: ${moved}. The call was not run.`, { ...shown, callHash: policy.callHash, approval, reason: moved });
           }
         }
       } else {
@@ -652,7 +716,7 @@ export class AdtlGateway {
     }
     const forwarded = (req.payload as typeof requestPayload).params;
     const decision = policy["adtl/decision"] as string | undefined;
-    const approved = { ...(approval ? { approval } : {}), ...(confirmation ? { confirmation } : {}) };
+    const approved = { ...(approval ? { approval } : {}), ...(confirmation ? { confirmation } : {}), ...(snapshot ? { snapshot } : {}) };
     const audit = this.invoker.modeOverride === "audit";
     // Only set in audit mode, for calls the policy would have stopped.
     const wouldStop =

@@ -261,6 +261,22 @@ How it works and what to know:
 - **Mind client timeouts.** Many MCP clients give up on a request after 60 seconds, so the default timeout is 50. The gateway sends progress notifications while it waits, which lets clients that reset their timeout on progress wait longer.
 - **Every outcome is logged.** The audit log records `approval: { outcome, channel, waitedMs }` for each call that was asked, and `approver` when the answer came from a named approver. A call that ran on an approval also records `confirmation: { issuedAt, expiresAt, ttlMs, ttlFrom, ageMs }`: the expiry that applied, whether it was the default, and how old the approval was when used.
 
+#### Calls that point at things
+
+An approval covers the call's bytes, but some arguments are references: `post_comment(number: 42)` can stay byte-identical while issue 42 is edited into something else. For such tools, name a read tool that resolves the reference:
+
+```yaml
+servers:
+  github:
+    tools:
+      post_comment:
+        snapshot:
+          tool: read_issue                         # a read tool on the same server
+          arguments: { repo: /repo, number: /number }   # JSON Pointers into the call's arguments
+```
+
+When the call needs approval, the gateway calls `read_issue` before asking and again just before sending, and stops the call if the result changed in between (`what this call refers to changed after it was approved`). If the reference can't be read, nobody is asked and the call doesn't run. The snapshot results go to nobody, so they don't label the session; the audit log records `snapshot: { tool, before, after }` as hashes. A read tool whose result changes on every call (a view counter, a timestamp) would stop every approved call, so pick one that returns only what the approval is about.
+
 #### Approving in the MCP client
 
 Clients that support MCP elicitation (a server asking the user a question in the client) can show the request in place, so you don't need a phone:

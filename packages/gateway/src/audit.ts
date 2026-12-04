@@ -47,6 +47,11 @@ export interface AuditEntry {
    * Present when an approved call ran on a confirmation: when it was asked, when it would
    * have expired, the ttl that applied and where it came from, and how old it was when used.
    */
+  /**
+   * Present when the tool's rule has `snapshot`: the read tool, and the hash of what it returned
+   * before asking and just before sending. Different hashes stopped the call.
+   */
+  snapshot?: { tool: string; before?: string; after?: string; error?: string };
   confirmation?: { id: string; issuedAt: string; expiresAt: string; ttlMs: number; ttlFrom: "config" | "default"; ageMs: number; toolDefinitionHash?: string };
   reason?: string;
   matched?: unknown;

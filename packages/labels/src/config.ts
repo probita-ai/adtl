@@ -33,6 +33,22 @@ const confidentiality = z.enum(CONFIDENTIALITY_LEVELS);
 const egress = z.enum(EGRESS_KINDS);
 const oneOrMany = <T extends z.ZodTypeAny>(t: T) => z.union([t, z.array(t).nonempty()]);
 
+/** RFC 6901 JSON Pointer: "" (the whole document) or "/"-separated tokens. */
+const jsonPointer = z.string().regex(/^(\/.*)?$/, 'must be a JSON Pointer: "" or start with "/"');
+
+/**
+ * How to read what a call's arguments point at, e.g. the issue an issue
+ * number names. `tool` is a read tool on the same server; `arguments` maps
+ * each of its arguments to a JSON Pointer into the call's arguments.
+ */
+export const SnapshotRuleSchema = z
+  .object({
+    tool: z.string().min(1),
+    arguments: z.record(z.string(), jsonPointer).default({}),
+  })
+  .strict();
+export type SnapshotRule = z.infer<typeof SnapshotRuleSchema>;
+
 export const ToolRuleSchema = z
   .object({
     /** Integrity of this tool's results. */
@@ -53,6 +69,12 @@ export const ToolRuleSchema = z
      * replaced or dropped the record's stamps.
      */
     recordIds: z.string().min(1).optional(),
+    /**
+     * Calls whose arguments are references (an issue number, a record id): when the call needs
+     * approval, the gateway reads what they point at with this read tool before asking, and again
+     * just before sending, and stops the call if it changed in between.
+     */
+    snapshot: SnapshotRuleSchema.optional(),
   })
   .strict();
 export type ToolRule = z.infer<typeof ToolRuleSchema>;
