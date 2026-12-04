@@ -54,7 +54,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { InvocationContext } from "@adtl/interceptors";
-import { callBindingHash, toolDefinitionHash } from "@adtl/labels";
+import { callBindingHash, canonicalize, toolDefinitionHash } from "@adtl/labels";
 import type { ApprovalBroker, ApprovalResult } from "./approvals.js";
 import { ElicitationChannel, supportsElicitation } from "./elicitation.js";
 import type { TotpVerifier } from "./totp.js";
@@ -594,7 +594,9 @@ export class AdtlGateway {
       const lists = Array.isArray(policy.approvers) ? (policy.approvers as string[][]) : undefined;
       const approvers = lists ? eligibleApprovers(lists, this.approverRoles) : undefined;
       // The client's own prompt, if enabled and supported; never for named approvers (it can't say who answered).
-      const elicit = (this.elicitApprovals || this.totp) && !approvers && this.server && supportsElicitation(this.server) ? [new ElicitationChannel(this.server, this.totp)] : [];
+      // It shows the arguments from the payload the policy hashed, so what the person sees is what was checked.
+      const preview = canonicalize((req.payload as typeof requestPayload).params.arguments ?? {});
+      const elicit = (this.elicitApprovals || this.totp) && !approvers && this.server && supportsElicitation(this.server) ? [new ElicitationChannel(this.server, this.totp, preview)] : [];
       if (b.decision === "ask" && this.approvals && (this.approvals.canApprove || elicit.length > 0) && typeof hash === "string") {
         this.log.info(`ask ${name}: waiting for approval${approvers ? ` from ${approvers.join(", ") || "nobody"}` : ""} (${b.reason})`);
         approval = await this.waitForApproval(opts, () =>

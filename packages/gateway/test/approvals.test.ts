@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ApprovalBroker, ApprovalTokens, EmailNotifier, NtfyNotifier, type AnswerFn, type ApprovalEvent, type Notifier } from "../src/index.js";
+import { ApprovalBroker, ApprovalTokens, EmailNotifier, NtfyNotifier, callRef, type AnswerFn, type ApprovalEvent, type Notifier } from "../src/index.js";
 import { startFakeNtfy } from "./fakeNtfy.js";
 
 const CALL = { sessionId: "s1", server: "github", tool: "post_comment", callHash: "sha256:abc", reason: "Untrusted session", matched: ["r1"] };
@@ -129,6 +129,8 @@ describe("NtfyNotifier", () => {
     expect((await p).outcome).toBe("approved");
     expect(sent.title).toBe("ADTL: allow github.post_comment?");
     expect(sent.message).toContain("Untrusted session");
+    // The start of the call hash, never the arguments.
+    expect(sent.message).toContain(`Call: ${callRef(CALL.callHash)}`);
     expect(sent.actions!.map((a) => a.label)).toEqual(["Allow", "Deny"]);
     expect(sent.actions![0]!.url).toBe(`${ntfy.url}/adtl-test-reply`);
   });
@@ -199,6 +201,13 @@ describe("EmailNotifier", () => {
 
     expect(sent.map((m) => m.subject)).toEqual(["ADTL: approval needed for github.post_comment", "ADTL blocked github.post_comment"]);
     expect(sent[0]!.to).toEqual(["me@x"]);
+    expect(sent[0]!.text).toContain(`Call: ${callRef(CALL.callHash)}`);
     expect(sent.map((m) => m.text).join("\n")).not.toMatch(/adtl1\.|https?:\/\//);
+  });
+});
+
+describe("callRef", () => {
+  it("is the first 12 hex digits of the call hash", () => {
+    expect(callRef(`sha256:${"0123456789abcdef".repeat(4)}`)).toBe("0123456789ab");
   });
 });

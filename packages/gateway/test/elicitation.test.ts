@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema, type CallToolResult, type ElicitRequest, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
 import { AdtlInterceptors, createInterceptorServer, parseConfigText } from "@adtl/interceptors";
-import { AdtlGateway, ApprovalBroker, InterceptorInvoker, MemoryAuditLog, TotpVerifier, totpCode, totpStep } from "../src/index.js";
+import { AdtlGateway, ApprovalBroker, InterceptorInvoker, MAX_PREVIEW_CHARS, MemoryAuditLog, TotpVerifier, totpCode, totpStep } from "../src/index.js";
 // @ts-expect-error -- plain JS example module
 import { createFakeGithubServer } from "../../../examples/fake-github/server.mjs";
 
@@ -60,8 +60,9 @@ async function setup(opts: { answer?: (req: ElicitRequest) => ElicitResult; elic
   const call = (name: string, args: Record<string, unknown>) => agent.callTool({ name, arguments: args }) as Promise<CallToolResult>;
   // Read an untrusted issue, so the next public write is an "ask".
   await call("github__read_issue", { repo: "acme/website", number: 42 });
-  const post = () => call("github__post_comment", { repo: "acme/website", number: 42, body: "BODY-7f3a" });
-  return { post, posted, audit, asked };
+  const postWith = (body: string) => call("github__post_comment", { repo: "acme/website", number: 42, body });
+  const post = () => postWith("BODY-7f3a");
+  return { post, postWith, posted, audit, asked };
 }
 
 describe("approvals in the MCP client (elicitation)", () => {
@@ -71,8 +72,20 @@ describe("approvals in the MCP client (elicitation)", () => {
     expect(r.isError).toBeFalsy();
     expect(s.posted).toHaveLength(1);
     expect(s.asked[0]?.params.message).toContain("allow github.post_comment?");
-    expect(s.asked[0]?.params.message).not.toContain("BODY-7f3a"); // no arguments
-    expect(s.audit.entries.at(-1)).toMatchObject({ outcome: "forwarded", approval: { outcome: "approved", channel: "elicitation" } });
+    // The arguments exactly as checked (canonical JSON of the hashed payload), and the start of the call hash.
+    expect(s.asked[0]?.params.message).toContain('Arguments, exactly as checked:\n{"body":"BODY-7f3a","number":42,"repo":"acme/website"}');
+    const entry = s.audit.entries.at(-1)!;
+    expect(entry).toMatchObject({ outcome: "forwarded", approval: { outcome: "approved", channel: "elicitation" } });
+    expect(s.asked[0]?.params.message).toContain(`Call ${String(entry.callHash).slice("sha256:".length, "sha256:".length + 12)}`);
+  });
+
+  it("says so when the arguments are too long to show in full", async () => {
+    const s = await setup({ answer: () => ({ action: "accept", content: { decision: "deny" } }) });
+    await s.postWith("x".repeat(MAX_PREVIEW_CHARS + 500));
+    const msg = String(s.asked[0]?.params.message);
+    expect(msg).toContain(`first ${MAX_PREVIEW_CHARS} characters;`);
+    expect(msg).toContain("deny if you need to see them");
+    expect(msg).not.toContain("x".repeat(MAX_PREVIEW_CHARS + 1));
   });
 
   it("stops the call on Deny, decline or dismiss", async () => {

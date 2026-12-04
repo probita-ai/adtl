@@ -9,7 +9,7 @@
  * Anyone who can read the topic can press the buttons, so use a long random
  * topic name or an access-controlled topic on your own server.
  */
-import type { AnswerFn, ApprovalEvent, ApprovalRequest, Notifier } from "./approvals.js";
+import { callRef, type AnswerFn, type ApprovalEvent, type ApprovalRequest, type Notifier } from "./approvals.js";
 
 export interface NtfyOptions {
   /** Channel name in approval results and logs. Default: "ntfy". */
@@ -30,7 +30,7 @@ export interface NtfyOptions {
 
 function describe(request: ApprovalRequest): string {
   const secs = Math.max(0, Math.round((request.expiresAt.getTime() - request.createdAt.getTime()) / 1000));
-  return `${request.reason}\n\nRule: ${request.matched.join(", ") || "default"}\nExpires in ${secs}s; no answer means deny.`;
+  return `${request.reason}\n\nRule: ${request.matched.join(", ") || "default"}\nCall: ${callRef(request.callHash)}\nExpires in ${secs}s; no answer means deny.`;
 }
 
 export class NtfyNotifier implements Notifier {
