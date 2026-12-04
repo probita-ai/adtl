@@ -170,6 +170,15 @@ function infoOf(outcome: PhaseOutcome, interceptor: string): Record<string, unkn
   return outcome.results.find((r) => r.interceptor === interceptor)?.info ?? {};
 }
 
+/** The audit fields of adtl.policy's `confirmed` info, if it carries them. */
+function confirmationOf(confirmed: unknown): AuditEntry["confirmation"] {
+  if (typeof confirmed !== "object" || confirmed === null) return undefined;
+  const c = confirmed as Record<string, unknown>;
+  if (typeof c.id !== "string" || typeof c.issuedAt !== "string" || typeof c.expiresAt !== "string") return undefined;
+  if (typeof c.ttlMs !== "number" || typeof c.ageMs !== "number" || (c.ttlFrom !== "config" && c.ttlFrom !== "default")) return undefined;
+  return { id: c.id, issuedAt: c.issuedAt, expiresAt: c.expiresAt, ttlMs: c.ttlMs, ttlFrom: c.ttlFrom, ageMs: c.ageMs };
+}
+
 export class AdtlGateway {
   readonly sessionId: string;
   private readonly upstreams: Map<string, Client>;
@@ -568,6 +577,7 @@ export class AdtlGateway {
     ran.push(...req.ran);
     const policy = infoOf(req, "adtl.policy");
     let approval: ApprovalResult | undefined;
+    let confirmation: AuditEntry["confirmation"];
     if (req.blocked) {
       const b = req.blocked;
       // What the agent sees; the confirmation token stays inside the gateway.
@@ -613,7 +623,9 @@ export class AdtlGateway {
           ran.push(...req.ran);
           const sent = callBindingHash({ event: "tools/call", phase: "request", target: route.upstream, payload: req.payload });
           // Say why the confirmation was refused (e.g. already used), not the reason that asked for it.
-          const rejected = infoOf(req, "adtl.policy").confirmationRejected;
+          const rechecked = infoOf(req, "adtl.policy");
+          const rejected = rechecked.confirmationRejected;
+          confirmation = confirmationOf(rechecked.confirmed);
           const recheck = req.blocked
             ? (typeof rejected === "string" ? rejected : req.blocked.reason)
             : sent !== c.callHash ? "the call changed after it was approved" : undefined;
@@ -632,7 +644,7 @@ export class AdtlGateway {
     }
     const forwarded = (req.payload as typeof requestPayload).params;
     const decision = policy["adtl/decision"] as string | undefined;
-    const approved = approval ? { approval } : {};
+    const approved = { ...(approval ? { approval } : {}), ...(confirmation ? { confirmation } : {}) };
     const audit = this.invoker.modeOverride === "audit";
     // Only set in audit mode, for calls the policy would have stopped.
     const wouldStop =

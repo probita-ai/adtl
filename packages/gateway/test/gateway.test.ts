@@ -181,6 +181,12 @@ describe("adtl-gateway", () => {
       expect(pending).toMatchObject({ request: { server: "github", tool: "post_comment", matched: ["no-public-write-after-untrusted"] } });
       expect(JSON.stringify(pending)).not.toContain("hello"); // no arguments in notifications
       expect(audit.entries[1]).toMatchObject({ outcome: "forwarded", decision: "ask", approval: { outcome: "approved", channel: "auto" } });
+      // The bound that applied is in the receipt, not just in the config.
+      const c = audit.entries[1]!.confirmation!;
+      expect(c).toMatchObject({ ttlMs: 900_000, ttlFrom: "default" });
+      expect(Date.parse(c.expiresAt) - Date.parse(c.issuedAt)).toBe(900_000);
+      expect(c.ageMs).toBeGreaterThanOrEqual(0);
+      expect(c.ageMs).toBeLessThan(5_000);
     });
 
     it("checks an approved call again with the confirmation, bound to the target", async () => {
@@ -198,7 +204,7 @@ describe("adtl-gateway", () => {
       expect(contexts).toHaveLength(3);
       expect(contexts[1]).toMatchObject({ target: "github" });
       expect(contexts[1]).not.toHaveProperty("confirmations");
-      expect(contexts[2]).toMatchObject({ target: "github", confirmations: [{ interceptor: "adtl.policy", token: expect.stringMatching(/^adtlc1\./) }] });
+      expect(contexts[2]).toMatchObject({ target: "github", confirmations: [{ interceptor: "adtl.policy", token: expect.stringMatching(/^adtlc2\./) }] });
     });
 
     it("stops an approved call that fails the recheck", async () => {
@@ -295,7 +301,7 @@ describe("adtl-gateway", () => {
       expect(r.isError).toBe(true);
       expect(textOf(r)).toContain("denied");
       expect(r._meta?.[GATEWAY_DECISION_KEY]).toMatchObject({ decision: "ask", approval: { outcome: "denied" } });
-      expect(JSON.stringify(r)).not.toContain("adtlc1"); // the confirmation token never reaches the agent
+      expect(JSON.stringify(r)).not.toContain("adtlc2"); // the confirmation token never reaches the agent
       expect(posted).toHaveLength(0);
       expect(audit.entries[1]).toMatchObject({ outcome: "blocked", decision: "ask", approval: { outcome: "denied" } });
     });

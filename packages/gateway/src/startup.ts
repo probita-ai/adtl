@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { INTERCEPTORS_EXTENSION, LABEL_INTERCEPTOR, POLICY_INTERCEPTOR, parseConfigText } from "@adtl/interceptors";
-import { SIGNING_KEY_ENV, defaultSessionsDir, type AdtlConfig } from "@adtl/labels";
+import { DEFAULT_CONFIRMATION_TTL_SECONDS, SIGNING_KEY_ENV, defaultSessionsDir, type AdtlConfig } from "@adtl/labels";
 import { parse as parseYaml } from "yaml";
 import { ZodError } from "zod";
 import { ApprovalBroker, type Notifier } from "./approvals.js";
@@ -138,6 +138,22 @@ export function createApprovals(cfg: GatewayConfig, env: NodeJS.ProcessEnv, log:
 }
 
 /**
+ * An approval is checked again right after the human answers, so the
+ * confirmation must outlive the longest wait: otherwise an approved call
+ * would expire before it runs.
+ */
+export function checkConfirmationTtl(labels: AdtlConfig, cfg: GatewayConfig): void {
+  if (!cfg.approvals) return;
+  const ttl = labels.confirmations?.ttlSeconds ?? DEFAULT_CONFIRMATION_TTL_SECONDS;
+  if (cfg.approvals.timeoutSeconds >= ttl) {
+    throw new GatewayConfigError(
+      `gateway.approvals.timeoutSeconds (${cfg.approvals.timeoutSeconds}) must be shorter than confirmations.ttlSeconds (${ttl}${labels.confirmations?.ttlSeconds === undefined ? ", the default" : ""}), ` +
+        "or approved calls would expire before they run",
+    );
+  }
+}
+
+/**
  * Check that every role a policy rule names under `approvers:` exists, has
  * named members, and that each member has a channel in
  * `gateway.approvals.approvers`. Returns each such role's members.
@@ -237,6 +253,7 @@ export async function startGateway(
   const env = opts.env ?? process.env;
   // Config problems that need no process: fail before starting any.
   const approverMembers = approverRoles(loaded.labels, loaded.gateway);
+  checkConfirmationTtl(loaded.labels, loaded.gateway);
   const baseDir = dirname(loaded.path);
   const authorizers = await gatewayAuthorizers(loaded.gateway, baseDir, env);
   const log = opts.logger ?? { info: (m: string) => console.error(`[adtl-gateway] ${m}`), warn: (m: string) => console.error(`[adtl-gateway] warning: ${m}`) };

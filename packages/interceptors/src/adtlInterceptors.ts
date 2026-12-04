@@ -60,6 +60,7 @@ import {
   usesCopiesPrivate,
   FIDES_LABELS_KEY,
   fidesLabels,
+  DEFAULT_CONFIRMATION_TTL_SECONDS,
   type AdtlConfig,
   type Decision,
   type Label,
@@ -177,7 +178,7 @@ export interface AdtlInterceptorsOptions {
   confirmationSecret?: Buffer;
   /** Where used confirmation ids are kept. Default: in memory. */
   usedConfirmations?: UsedConfirmationStore;
-  /** How long a confirmation request stays valid. Longer than the gateway's longest approval wait (1 hour). */
+  /** How long a confirmation stays valid, from when it is asked. Default: config `confirmations.ttlSeconds`, else 15 minutes. */
   confirmationTtlMs?: number;
 }
 
@@ -203,8 +204,22 @@ export class InMemoryUsedConfirmations implements UsedConfirmationStore {
   }
 }
 
-const CONFIRMATION_TOKEN_PREFIX = "adtlc1";
-const DEFAULT_CONFIRMATION_TTL_MS = 2 * 60 * 60 * 1000;
+/** Token format: adtlc2.<issued at, s>.<expires at, s>.<HMAC>. */
+const CONFIRMATION_TOKEN_PREFIX = "adtlc2";
+
+/** What an accepted confirmation was: recorded in the audit log, so the bound that applied travels with the call. */
+export interface ConfirmedCall {
+  id: string;
+  decidedAt?: string;
+  principal?: { type: string; id?: string };
+  issuedAt: string;
+  expiresAt: string;
+  /** How long the confirmation was valid for, and whether that came from the config or the default. */
+  ttlMs: number;
+  ttlFrom: "config" | "default";
+  /** Time from asking to this use. */
+  ageMs: number;
+}
 
 export class AdtlInterceptors {
   readonly config: AdtlConfig;
@@ -214,6 +229,7 @@ export class AdtlInterceptors {
   private readonly clock: () => Date;
   private readonly secret: Buffer;
   private readonly ttlMs: number;
+  private readonly ttlFrom: "config" | "default";
   private readonly usedConfirmations: UsedConfirmationStore;
 
   constructor(options: AdtlInterceptorsOptions) {
@@ -223,7 +239,9 @@ export class AdtlInterceptors {
     this.now = options.now ?? (() => performance.now());
     this.clock = options.clock ?? (() => new Date());
     this.secret = options.confirmationSecret ?? randomBytes(32);
-    this.ttlMs = options.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
+    const configured = options.confirmationTtlMs ?? (this.config.confirmations?.ttlSeconds !== undefined ? this.config.confirmations.ttlSeconds * 1000 : undefined);
+    this.ttlMs = configured ?? DEFAULT_CONFIRMATION_TTL_SECONDS * 1000;
+    this.ttlFrom = configured === undefined ? "default" : "config";
     this.usedConfirmations = options.usedConfirmations ?? new InMemoryUsedConfirmations(() => this.clock().getTime());
   }
 
@@ -496,34 +514,47 @@ export class AdtlInterceptors {
 
   private confirmationRequest(reason: string, hash: string, sessionId: string): ConfirmationRequest {
     const id = randomUUID();
-    const exp = Math.floor((this.clock().getTime() + this.ttlMs) / 1000);
-    const token = `${CONFIRMATION_TOKEN_PREFIX}.${exp}.${this.mac(id, hash, sessionId, exp)}`;
+    const iat = Math.floor(this.clock().getTime() / 1000);
+    const exp = iat + Math.ceil(this.ttlMs / 1000);
+    const token = `${CONFIRMATION_TOKEN_PREFIX}.${iat}.${exp}.${this.mac(id, hash, sessionId, iat, exp)}`;
     return { id, reason, callHash: hash, expiresAt: new Date(exp * 1000).toISOString(), token };
   }
 
   /**
    * Accept a confirmation for this exact call binding and session, issued by
    * this server, unexpired and not used before. Returns why it was rejected otherwise.
+   * It has expired once past the expiry it was issued with, or once older than
+   * the current ttl, so a lowered ttl also applies to confirmations already issued.
    */
-  private acceptConfirmation(params: InvocationParams, hash: string, sessionId: string): Record<string, unknown> | string {
+  private acceptConfirmation(params: InvocationParams, hash: string, sessionId: string): ConfirmedCall | string {
     const c = params.context!.confirmations!.find((x) => x.interceptor === POLICY_INTERCEPTOR);
     if (!c) return `no confirmation from ${POLICY_INTERCEPTOR}`;
     if (c.callHash !== hash) return "the confirmation is for a different call";
     const parts = (c.token ?? "").split(".");
-    if (parts.length !== 3 || parts[0] !== CONFIRMATION_TOKEN_PREFIX || !/^\d+$/.test(parts[1]!)) return "invalid token";
-    const exp = Number(parts[1]);
-    const expected = Buffer.from(this.mac(c.id, hash, sessionId, exp));
-    const given = Buffer.from(parts[2]!);
+    if (parts.length !== 4 || parts[0] !== CONFIRMATION_TOKEN_PREFIX || !/^\d+$/.test(parts[1]!) || !/^\d+$/.test(parts[2]!)) return "invalid token";
+    const iat = Number(parts[1]);
+    const exp = Number(parts[2]);
+    const expected = Buffer.from(this.mac(c.id, hash, sessionId, iat, exp));
+    const given = Buffer.from(parts[3]!);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return "invalid token";
     const now = this.clock().getTime();
-    if (now > exp * 1000) return "the confirmation has expired";
+    if (now > exp * 1000 || now - iat * 1000 > this.ttlMs) return "the confirmation has expired";
     if (this.usedConfirmations.has(c.id)) return "the confirmation was already used";
     this.usedConfirmations.add(c.id, exp * 1000);
-    return { id: c.id, decidedAt: c.decidedAt, ...(c.principal ? { principal: c.principal } : {}) };
+    return {
+      id: c.id,
+      ...(c.decidedAt !== undefined ? { decidedAt: c.decidedAt } : {}),
+      ...(c.principal ? { principal: c.principal } : {}),
+      issuedAt: new Date(iat * 1000).toISOString(),
+      expiresAt: new Date(exp * 1000).toISOString(),
+      ttlMs: (exp - iat) * 1000,
+      ttlFrom: this.ttlFrom,
+      ageMs: Math.max(0, now - iat * 1000),
+    };
   }
 
-  private mac(id: string, hash: string, sessionId: string, exp: number): string {
-    return createHmac("sha256", this.secret).update(`${id}\n${hash}\n${sessionId}\n${exp}`).digest("base64url");
+  private mac(id: string, hash: string, sessionId: string, iat: number, exp: number): string {
+    return createHmac("sha256", this.secret).update(`${id}\n${hash}\n${sessionId}\n${iat}\n${exp}`).digest("base64url");
   }
 
   private decision(
