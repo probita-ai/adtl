@@ -6,7 +6,7 @@
  * Emails name the tool, server and reason, never arguments or results.
  */
 import nodemailer from "nodemailer";
-import type { ApprovalEvent, Notifier } from "./approvals.js";
+import { callRef, type ApprovalEvent, type Notifier } from "./approvals.js";
 
 export const EMAIL_EVENTS = ["pending", "blocked", "approved", "denied", "timeout", "undeliverable"] as const;
 export type EmailEvent = (typeof EMAIL_EVENTS)[number];
@@ -66,7 +66,7 @@ export class EmailNotifier implements Notifier {
       return {
         subject: `ADTL: approval needed for ${subject}`,
         text:
-          `An agent wants to call ${subject} and ADTL needs your approval.\n\nReason: ${r.reason}\nRule: ${r.matched.join(", ") || "default"}\n` +
+          `An agent wants to call ${subject} and ADTL needs your approval.\n\nReason: ${r.reason}\nRule: ${r.matched.join(", ") || "default"}\nCall: ${callRef(r.callHash)}\n` +
           `Session: ${r.sessionId}\nExpires: ${r.expiresAt.toISOString()} (no answer means deny)${footer}`,
       };
     }

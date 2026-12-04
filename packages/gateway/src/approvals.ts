@@ -66,6 +66,15 @@ export interface Notifier {
 
 const TOKEN_PREFIX = "adtl1";
 
+/**
+ * A short reference to a call, shown on every channel and matching the start
+ * of `callHash` in the audit log: what the approver saw and what was checked
+ * can be matched without sending the arguments anywhere.
+ */
+export function callRef(callHash: string): string {
+  return callHash.replace(/^sha256:/, "").slice(0, 12);
+}
+
 /** Error message plus its cause, e.g. "fetch failed (ECONNRESET)". */
 export function errorText(err: unknown): string {
   if (!(err instanceof Error)) return String(err);

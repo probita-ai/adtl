@@ -256,7 +256,7 @@ How it works and what to know:
 - **Answers are signed.** Each button carries a token that only answers that one call (it's bound to the call's hash), only once, and only until it expires. Forged, reused or late answers are ignored.
 - **Approvals expire.** An approval stays usable for 15 minutes from when ADTL asks, and is spent on the one call it approved. Change it with `confirmations.ttlSeconds` at the top level of `adtl.yaml`; it must be longer than `timeoutSeconds`, or the gateway won't start. Restarting the gateway invalidates every outstanding approval.
 - **Keep the topic private.** Anyone who can read your topic can press your buttons. Use a long random topic name on ntfy.sh, or an access-controlled topic on your own ntfy server.
-- **Nothing sensitive is sent.** Notifications and emails name the tool, the server and the reason, never the call's arguments or results.
+- **Nothing sensitive is sent.** Notifications and emails name the tool, the server, the reason and a short call reference (the first 12 hex digits of the call hash, which match `callHash` in the audit log), never the call's arguments or results. To see the arguments before you answer, approve in the MCP client (below).
 - **Email never contains approve links,** because mail security scanners open links automatically and would approve calls by themselves.
 - **Mind client timeouts.** Many MCP clients give up on a request after 60 seconds, so the default timeout is 50. The gateway sends progress notifications while it waits, which lets clients that reset their timeout on progress wait longer.
 - **Every outcome is logged.** The audit log records `approval: { outcome, channel, waitedMs }` for each call that was asked, and `approver` when the answer came from a named approver. A call that ran on an approval also records `confirmation: { issuedAt, expiresAt, ttlMs, ttlFrom, ageMs }`: the expiry that applied, whether it was the default, and how old the approval was when used.
@@ -271,7 +271,8 @@ gateway:
     elicitation: true     # off by default
 ```
 
-- The request appears in the client with Allow and Deny. Allow runs that one call; Deny, declining, dismissing or no answer stops it. The answer goes through the same signed token as a push button, so it can only answer the call it was asked about.
+- The request appears in the client with Allow and Deny, and shows the call's arguments exactly as ADTL checked them: the canonical JSON of the payload the call hash covers, not a reformatted version, with the start of that hash. Arguments longer than 4000 characters are cut, and the prompt says how much is not shown. This is the only channel that shows arguments, because it appears in your own client rather than going through a third party.
+- Allow runs that one call; Deny, declining, dismissing or no answer stops it. The answer goes through the same signed token as a push button, so it can only answer the call it was asked about.
 - If ntfy is configured too, both are asked and the first answer wins. Clients without elicitation support are simply not asked.
 - It's off by default because a client that accepts elicitations by itself, without a person, would approve calls. Turn it on only for clients that always show the prompt to you.
 - It's never used for rules with named approvers: the client can't say who answered.
