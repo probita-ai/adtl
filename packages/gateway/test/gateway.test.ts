@@ -243,6 +243,52 @@ describe("adtl-gateway", () => {
       expect(audit.entries[1]).toMatchObject({ outcome: "blocked", decision: "ask", approval: { outcome: "approved" } });
     });
 
+    it("asks again when the same approved call is sent twice", async () => {
+      const ids: string[] = [];
+      const core = new AdtlInterceptors({ config: parseConfigText(readFileSync(CONFIG, "utf8")) });
+      const invoke = core.invoke.bind(core);
+      core.invoke = (p) => {
+        const r = invoke(p);
+        if ("confirmation" in r && r.confirmation) ids.push(r.confirmation.id);
+        return r;
+      };
+      const { call, posted, push, audit } = await untrustedSession("allow", 5000, core);
+      const args = { repo: "acme/website", number: 42, body: "hello" };
+      expect((await call("github__post_comment", args)).isError).toBeFalsy();
+      expect((await call("github__post_comment", args)).isError).toBeFalsy();
+      // Byte-identical calls, same hash: each one still needed its own approval.
+      expect(push.events.filter((e) => e.kind === "pending")).toHaveLength(2);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).not.toBe(ids[1]);
+      expect(posted).toHaveLength(2);
+      expect(audit.entries.slice(1).map((e) => [e.outcome, e.decision, e.approval?.outcome])).toEqual([
+        ["forwarded", "ask", "approved"],
+        ["forwarded", "ask", "approved"],
+      ]);
+    });
+
+    it("refuses a confirmation replayed on a later call", async () => {
+      const core = new AdtlInterceptors({ config: parseConfigText(readFileSync(CONFIG, "utf8")) });
+      const invoke = core.invoke.bind(core);
+      // An invoker that keeps the first confirmation and sends it again on the second recheck.
+      let kept: NonNullable<Parameters<typeof invoke>[0]["context"]>["confirmations"];
+      core.invoke = (p) => {
+        if (p.name === "adtl.policy" && p.context?.confirmations) {
+          kept ??= p.context.confirmations;
+          return invoke({ ...p, context: { ...p.context, confirmations: kept } });
+        }
+        return invoke(p);
+      };
+      const { call, posted, audit } = await untrustedSession("allow", 5000, core);
+      const args = { repo: "acme/website", number: 42, body: "hello" };
+      expect((await call("github__post_comment", args)).isError).toBeFalsy();
+      const replay = await call("github__post_comment", args);
+      expect(replay.isError).toBe(true);
+      expect(textOf(replay)).toContain("the confirmation was already used");
+      expect(posted).toHaveLength(1);
+      expect(audit.entries[2]).toMatchObject({ outcome: "blocked", decision: "ask", approval: { outcome: "approved" } });
+    });
+
     it("stops the call when the human denies it", async () => {
       const { call, posted, audit } = await untrustedSession("deny");
       const r = await call("github__post_comment", { repo: "acme/website", number: 42, body: "hello" });

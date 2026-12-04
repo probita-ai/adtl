@@ -168,10 +168,39 @@ export interface AdtlInterceptorsOptions {
   now?: () => number;
   /** Wall clock for confirmation expiry; injectable for tests. */
   clock?: () => Date;
-  /** Key for confirmation tokens. Defaults to a random key per process. */
+  /**
+   * Key for confirmation tokens. Defaults to a random key per process, so a
+   * restart invalidates every outstanding confirmation. With a fixed key, pass
+   * a durable `usedConfirmations` store as well: otherwise, after a restart, a
+   * confirmation that was already used is accepted again until it expires.
+   */
   confirmationSecret?: Buffer;
+  /** Where used confirmation ids are kept. Default: in memory. */
+  usedConfirmations?: UsedConfirmationStore;
   /** How long a confirmation request stays valid. Longer than the gateway's longest approval wait (1 hour). */
   confirmationTtlMs?: number;
+}
+
+/** Confirmation ids already used, so each one allows one call. */
+export interface UsedConfirmationStore {
+  /** Whether `id` was used. */
+  has(id: string): boolean;
+  /** Record `id` as used. `expiresAt` (ms) is when its token expires: the store may forget it after that. */
+  add(id: string, expiresAt: number): void;
+}
+
+/** The default store: in memory, forgetting ids once their tokens have expired. */
+export class InMemoryUsedConfirmations implements UsedConfirmationStore {
+  private readonly ids = new Map<string, number>();
+  constructor(private readonly clock: () => number = () => Date.now()) {}
+  has(id: string): boolean {
+    const now = this.clock();
+    for (const [k, until] of this.ids) if (until < now) this.ids.delete(k);
+    return this.ids.has(id);
+  }
+  add(id: string, expiresAt: number): void {
+    this.ids.set(id, expiresAt);
+  }
 }
 
 const CONFIRMATION_TOKEN_PREFIX = "adtlc1";
@@ -185,8 +214,7 @@ export class AdtlInterceptors {
   private readonly clock: () => Date;
   private readonly secret: Buffer;
   private readonly ttlMs: number;
-  /** Confirmation ids already used, with their expiry (ms), so each one allows one call. */
-  private readonly usedConfirmations = new Map<string, number>();
+  private readonly usedConfirmations: UsedConfirmationStore;
 
   constructor(options: AdtlInterceptorsOptions) {
     this.config = options.config;
@@ -196,6 +224,7 @@ export class AdtlInterceptors {
     this.clock = options.clock ?? (() => new Date());
     this.secret = options.confirmationSecret ?? randomBytes(32);
     this.ttlMs = options.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
+    this.usedConfirmations = options.usedConfirmations ?? new InMemoryUsedConfirmations(() => this.clock().getTime());
   }
 
   /** Interceptor definitions, optionally filtered to those hooking `event`. */
@@ -488,9 +517,8 @@ export class AdtlInterceptors {
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return "invalid token";
     const now = this.clock().getTime();
     if (now > exp * 1000) return "the confirmation has expired";
-    for (const [id, until] of this.usedConfirmations) if (until < now) this.usedConfirmations.delete(id);
     if (this.usedConfirmations.has(c.id)) return "the confirmation was already used";
-    this.usedConfirmations.set(c.id, exp * 1000);
+    this.usedConfirmations.add(c.id, exp * 1000);
     return { id: c.id, decidedAt: c.decidedAt, ...(c.principal ? { principal: c.principal } : {}) };
   }
 
