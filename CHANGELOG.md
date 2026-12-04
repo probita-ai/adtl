@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.9.0 — experimental
+
+What a human's approval covers, and for how long. An approval is now bound to the tool's definition and to what the call's references point at, expires after 15 minutes instead of 2 hours, and leaves a receipt saying which bound applied. Approvers in the MCP client see the call's arguments exactly as checked. A call whose connection drops after it was sent is logged as `unknown`, never as blocked. All of these came from the comments on the approvals post on dev.to.
+
+### Upgrading
+- **The confirmation expiry drops from 2 hours to 15 minutes.** Set `confirmations.ttlSeconds` (new, top level of `adtl.yaml`) to change it. The gateway refuses to start if `gateway.approvals.timeoutSeconds` is not shorter than the ttl, because approved calls would expire before they run. The default 50-second timeout is fine; a timeout of 900 seconds or more now needs `confirmations.ttlSeconds` above it.
+- **Approving in the MCP client now shows the call's arguments.** Push notifications and email still never carry them.
+- Confirmation tokens changed format (`adtlc2`). They never leave the gateway and a restart already invalidates them, so nothing needs migrating.
+- Signed receipts have a new count, `unknown`. Receipts signed before still verify.
+
+### `@adtl/labels`
+- `confirmations.ttlSeconds` and `DEFAULT_CONFIRMATION_TTL_SECONDS` (900) ([#71](https://github.com/probita-ai/adtl/issues/71)).
+- `toolDefinitionHash()`: a hash of a `tools/list` entry's title, description, input and output schema and annotations, not its name. A new optional field in the input schema changes it as much as a new description ([#66](https://github.com/probita-ai/adtl/issues/66)).
+- Tool rule `snapshot: { tool, arguments }`: a read tool on the same server and JSON Pointers into the call's arguments, for tools whose arguments are references ([#69](https://github.com/probita-ai/adtl/issues/69)). `SnapshotRuleSchema` is exported.
+
+### `@adtl/interceptors`
+- Confirmations expire after `confirmations.ttlSeconds`, default 15 minutes. Tokens sign the time they were issued, so a lowered ttl also applies to confirmations already issued, and the age at use is known ([#71](https://github.com/probita-ai/adtl/issues/71)).
+- adtl.policy's `confirmed` info carries `issuedAt`, `expiresAt`, `ttlMs`, `ttlFrom` (`config` or `default`), `ageMs` and `toolDefinitionHash`. `ConfirmedCall` is exported.
+- `config.toolDefinitionHash`: a confirmation is bound to it, and is refused with "the tool's definition changed after it was approved" if the definition at recheck differs ([#66](https://github.com/probita-ai/adtl/issues/66)).
+- `usedConfirmations` option with `UsedConfirmationStore` and `InMemoryUsedConfirmations`, for library users who pin `confirmationSecret`: a durable store keeps a used confirmation used across restarts. With the default per-process key, a restart already invalidates every outstanding confirmation, now tested ([#67](https://github.com/probita-ai/adtl/issues/67)).
+
+### `@adtl/gateway`
+- When a recheck refuses a confirmation, the agent and the audit log get the refusal reason (e.g. "the confirmation was already used") instead of the reason that asked for approval. New end-to-end tests: two identical approved calls each need their own approval, and a replayed confirmation is refused ([#67](https://github.com/probita-ai/adtl/issues/67)).
+- Audit entries for calls that ran on an approval record `confirmation: { id, issuedAt, expiresAt, ttlMs, ttlFrom, ageMs, toolDefinitionHash }`. `checkConfirmationTtl()` runs at startup ([#71](https://github.com/probita-ai/adtl/issues/71)).
+- The gateway hashes each tool's definition when it lists tools and passes it to the interceptors ([#66](https://github.com/probita-ai/adtl/issues/66)).
+- Approving in the MCP client shows the arguments exactly as checked: canonical JSON of the payload the call hash covers, cut at 4000 characters (`MAX_PREVIEW_CHARS`) with a note saying how much is missing. Every channel shows a call reference, the first 12 hex digits of the call hash, matching `callHash` in the audit log (`callRef()`) ([#68](https://github.com/probita-ai/adtl/issues/68)).
+- Tools with a `snapshot` rule: when a call needs approval, the gateway reads what it refers to before asking and again just before sending, and stops the call if it changed. If it can't be read, nobody is asked. Snapshot results go to nobody, so they don't label the session; audit entries record `snapshot: { tool, before, after, error? }` as hashes. `resolvePointer()` is exported ([#69](https://github.com/probita-ai/adtl/issues/69)).
+- A new audit outcome, `unknown`: the connection to the upstream closed or timed out after a call was sent, so it may have run. Before, this was logged as `upstream_error`. The agent is told to check before retrying. If the identical call is asked again, every approval channel warns that the earlier one may already have run, and the entry records `previousOutcomeUnknown`. Receipts count `unknown`. `outcomeUnknown()` and `retryWarning()` are exported ([#72](https://github.com/probita-ai/adtl/issues/72), in part: idempotency keys and read-back recognition need upstream support).
+
+### Examples
+- `examples/fake-github` takes an optional `issueText`, so tests can edit an issue between reads.
+
 ## 0.8.4 — experimental
 
 Accepts the plural `interceptors/invoke` method name that SEP-2624 may move to. Nothing changes for existing setups.
