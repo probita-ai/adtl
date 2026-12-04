@@ -33,6 +33,8 @@ export interface ApprovalRequest {
   sessionLabel?: unknown;
   /** People who may answer, reached on their own channels. Absent: the shared channels. */
   approvers?: string[];
+  /** When an identical earlier call ended with an unknown outcome: it may already have run. */
+  previousOutcomeUnknown?: string;
   createdAt: Date;
   expiresAt: Date;
 }
@@ -73,6 +75,13 @@ const TOKEN_PREFIX = "adtl1";
  */
 export function callRef(callHash: string): string {
   return callHash.replace(/^sha256:/, "").slice(0, 12);
+}
+
+/** The warning every channel shows when an identical call may already have run. */
+export function retryWarning(request: Pick<ApprovalRequest, "previousOutcomeUnknown">): string {
+  return request.previousOutcomeUnknown
+    ? `\n\nWarning: an identical call at ${request.previousOutcomeUnknown} may already have run (the connection failed after it was sent). Approving may do it twice.`
+    : "";
 }
 
 /** Error message plus its cause, e.g. "fetch failed (ECONNRESET)". */

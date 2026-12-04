@@ -22,7 +22,7 @@
  */
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { ElicitResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { callRef, type AnswerFn, type ApprovalEvent, type ApprovalRequest, type Notifier } from "./approvals.js";
+import { callRef, retryWarning, type AnswerFn, type ApprovalEvent, type ApprovalRequest, type Notifier } from "./approvals.js";
 import type { TotpVerifier } from "./totp.js";
 
 interface Listening {
@@ -49,13 +49,13 @@ function previewBlock(preview: string | undefined, request: ApprovalRequest): st
 
 function message(request: ApprovalRequest, preview?: string): string {
   const rule = request.matched.join(", ") || "default";
-  return `ADTL: allow ${request.server}.${request.tool}?\n\n${request.reason}${previewBlock(preview, request)}\n\nRule: ${rule}. Allow runs this one call; Deny or no answer stops it.`;
+  return `ADTL: allow ${request.server}.${request.tool}?\n\n${request.reason}${retryWarning(request)}${previewBlock(preview, request)}\n\nRule: ${rule}. Allow runs this one call; Deny or no answer stops it.`;
 }
 
 function codeMessage(request: ApprovalRequest, wrong: number, preview?: string): string {
   const rule = request.matched.join(", ") || "default";
   const again = wrong > 0 ? "That code was not right. " : "";
-  return `ADTL: allow ${request.server}.${request.tool}?\n\n${request.reason}${previewBlock(preview, request)}\n\nRule: ${rule}. ${again}Enter the code from your authenticator app to run this one call; decline or no answer stops it.`;
+  return `ADTL: allow ${request.server}.${request.tool}?\n\n${request.reason}${retryWarning(request)}${previewBlock(preview, request)}\n\nRule: ${rule}. ${again}Enter the code from your authenticator app to run this one call; decline or no answer stops it.`;
 }
 
 const MAX_CODE_ATTEMPTS = 3;

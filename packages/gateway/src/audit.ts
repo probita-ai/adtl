@@ -29,8 +29,14 @@ export interface AuditEntry {
   tool?: string;
   resource?: string;
   prompt?: string;
-  /** Final outcome of the call. "asked": handed to Claude Code's permission prompt by the hook. */
-  outcome: "forwarded" | "blocked" | "asked" | "upstream_error";
+  /**
+   * Final outcome of the call. "asked": handed to Claude Code's permission prompt by the hook.
+   * "upstream_error": the upstream answered with an error. "unknown": the connection failed or timed
+   * out after the call was sent, so it may or may not have run. Never "blocked", which says it didn't.
+   */
+  outcome: "forwarded" | "blocked" | "asked" | "upstream_error" | "unknown";
+  /** Present when an identical earlier call (same call hash) ended with outcome "unknown": when it was. */
+  previousOutcomeUnknown?: string;
   /** Present when the entry was written by the Claude Code hook rather than the gateway. */
   via?: "claude-code-hook";
   /** Present when a sub-agent made the call: its id and type (e.g. "Explore"), from Claude Code or `ADTL_AGENT_ID`. */

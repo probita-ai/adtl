@@ -260,6 +260,7 @@ How it works and what to know:
 - **Email never contains approve links,** because mail security scanners open links automatically and would approve calls by themselves.
 - **Mind client timeouts.** Many MCP clients give up on a request after 60 seconds, so the default timeout is 50. The gateway sends progress notifications while it waits, which lets clients that reset their timeout on progress wait longer.
 - **Every outcome is logged.** The audit log records `approval: { outcome, channel, waitedMs }` for each call that was asked, and `approver` when the answer came from a named approver. A call that ran on an approval also records `confirmation: { issuedAt, expiresAt, ttlMs, ttlFrom, ageMs }`: the expiry that applied, whether it was the default, and how old the approval was when used.
+- **A lost connection isn't a block.** If the connection to the upstream fails or times out after a call was sent, the call may have run. It's logged as `"outcome": "unknown"`, never `blocked` (which says it didn't run) or `upstream_error` (which means the server answered). The agent is told to check before trying again. If it does try the identical call again, the approval request warns that the earlier one may already have run, and that entry records `previousOutcomeUnknown`. Receipts count these calls under `unknown`.
 
 #### Calls that point at things
 

@@ -183,6 +183,17 @@ function approvalMessage(b: Blocked, a: ApprovalResult): string {
   }
 }
 
+/**
+ * Whether an error from the upstream means the call's outcome is unknown: the
+ * connection closed or the request timed out after it was sent, or the error
+ * isn't the upstream's own answer. A JSON-RPC error the upstream returned is
+ * its answer, so that call is an upstream error, not unknown.
+ */
+export function outcomeUnknown(err: unknown): boolean {
+  if (!(err instanceof McpError)) return true;
+  return err.code === ErrorCode.ConnectionClosed || err.code === ErrorCode.RequestTimeout;
+}
+
 function infoOf(outcome: PhaseOutcome, interceptor: string): Record<string, unknown> {
   return outcome.results.find((r) => r.interceptor === interceptor)?.info ?? {};
 }
@@ -216,6 +227,8 @@ export class AdtlGateway {
   /** The server the agent is connected to, for elicitation. */
   private server: Server | undefined;
   private routes = new Map<string, Route>();
+  /** Call hashes whose last attempt ended with an unknown outcome, and when. */
+  private readonly unknownOutcomes = new Map<string, string>();
   private promptRoutes = new Map<string, PromptRoute>();
   /** Resource URI → the upstreams that list it. */
   private resourceRoutes = new Map<string, Set<string>>();
@@ -661,6 +674,7 @@ export class AdtlGateway {
             matched,
             ...(policy.sessionLabel !== undefined ? { sessionLabel: policy.sessionLabel } : {}),
             ...(approvers ? { approvers } : {}),
+            ...(this.unknownOutcomes.has(hash) ? { previousOutcomeUnknown: this.unknownOutcomes.get(hash)! } : {}),
           }, elicit),
         );
         this.log.info(`ask ${name}: ${approval.outcome}`);
@@ -716,7 +730,14 @@ export class AdtlGateway {
     }
     const forwarded = (req.payload as typeof requestPayload).params;
     const decision = policy["adtl/decision"] as string | undefined;
-    const approved = { ...(approval ? { approval } : {}), ...(confirmation ? { confirmation } : {}), ...(snapshot ? { snapshot } : {}) };
+    const callHash = typeof policy.callHash === "string" ? policy.callHash : undefined;
+    const earlier = callHash !== undefined ? this.unknownOutcomes.get(callHash) : undefined;
+    const approved = {
+      ...(approval ? { approval } : {}),
+      ...(confirmation ? { confirmation } : {}),
+      ...(snapshot ? { snapshot } : {}),
+      ...(earlier ? { previousOutcomeUnknown: earlier } : {}),
+    };
     const audit = this.invoker.modeOverride === "audit";
     // Only set in audit mode, for calls the policy would have stopped.
     const wouldStop =
@@ -733,9 +754,18 @@ export class AdtlGateway {
       result = (await client.callTool({ name: forwarded.name, arguments: forwarded.arguments, ...(meta ? { _meta: meta } : {}) })) as CallToolResult;
     } catch (err) {
       const reason = (err as Error).message;
-      finish({ outcome: "upstream_error", ...(decision ? { decision } : {}), ...approved, reason, callHash: policy.callHash, ...(audit ? { mode: "audit" as const } : {}), warnings: req.warnings });
-      return textError(`The ${route.upstream} server returned an error: ${reason}`, { reason: "upstream_error" });
+      const unknown = outcomeUnknown(err);
+      finish({ outcome: unknown ? "unknown" : "upstream_error", ...(decision ? { decision } : {}), ...approved, reason, callHash: policy.callHash, ...(audit ? { mode: "audit" as const } : {}), warnings: req.warnings });
+      if (!unknown) return textError(`The ${route.upstream} server returned an error: ${reason}`, { reason: "upstream_error" });
+      if (callHash !== undefined) this.unknownOutcomes.set(callHash, context.timestamp!);
+      this.log.warn(`${name}: outcome unknown (${reason})`);
+      return textError(
+        `The connection to the ${route.upstream} server failed after the call was sent (${reason}), so ADTL can't tell whether it ran. ` +
+          `Check whether it took effect before trying again${approval ? "; trying again needs a new approval" : ""}.`,
+        { reason: "outcome_unknown" },
+      );
     }
+    if (callHash !== undefined) this.unknownOutcomes.delete(callHash);
 
     // 3. Response phase: adtl.label labels the result and records it in the session.
     const res = await this.invoker.runResponse({
