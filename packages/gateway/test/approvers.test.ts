@@ -13,6 +13,7 @@ import {
   InterceptorInvoker,
   MemoryAuditLog,
   approverRoles,
+  checkConfirmationTtl,
   eligibleApprovers,
   type AnswerFn,
   type ApprovalEvent,
@@ -211,5 +212,22 @@ describe("adtl-gateway with named approvers", () => {
     expect((await result).isError).toBeFalsy();
     expect(posted).toHaveLength(1);
     expect(audit.entries.at(-1)).toMatchObject({ outcome: "forwarded", decision: "ask", approval: { outcome: "approved", approver: "alice", channel: "ntfy:alice" } });
+  });
+});
+
+describe("confirmation ttl vs approval timeout", () => {
+  const gw = (timeoutSeconds?: number) =>
+    GatewayConfigSchema.parse({ upstreams: { a: { command: "x" } }, ...(timeoutSeconds !== undefined ? { approvals: { timeoutSeconds } } : {}) });
+  const ttl = (ttlSeconds?: number) => parseConfig(ttlSeconds !== undefined ? { confirmations: { ttlSeconds } } : {});
+
+  it("accepts a timeout shorter than the ttl, and no approvals at all", () => {
+    expect(() => checkConfirmationTtl(ttl(), gw(50))).not.toThrow();
+    expect(() => checkConfirmationTtl(ttl(120), gw(60))).not.toThrow();
+    expect(() => checkConfirmationTtl(ttl(10), gw())).not.toThrow();
+  });
+
+  it("refuses a timeout that an approval could outlast", () => {
+    expect(() => checkConfirmationTtl(ttl(), gw(900))).toThrow(/timeoutSeconds \(900\) must be shorter than confirmations.ttlSeconds \(900, the default\)/);
+    expect(() => checkConfirmationTtl(ttl(60), gw(120))).toThrow(/confirmations.ttlSeconds \(60\)/);
   });
 });

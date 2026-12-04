@@ -43,6 +43,11 @@ export interface AuditEntry {
   denied?: { by: string; reason: string };
   /** Present when a human was asked: outcome, channel, approver (if known) and wait time. */
   approval?: { outcome: string; channel?: string; approver?: string; waitedMs: number };
+  /**
+   * Present when an approved call ran on a confirmation: when it was asked, when it would
+   * have expired, the ttl that applied and where it came from, and how old it was when used.
+   */
+  confirmation?: { id: string; issuedAt: string; expiresAt: string; ttlMs: number; ttlFrom: "config" | "default"; ageMs: number };
   reason?: string;
   matched?: unknown;
   callHash?: unknown;

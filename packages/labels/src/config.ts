@@ -133,6 +133,20 @@ export const FidesConfigSchema = z
   .strict();
 export type FidesConfig = z.infer<typeof FidesConfigSchema>;
 
+export const ConfirmationsConfigSchema = z
+  .object({
+    /**
+     * How long a human's approval stays usable, counted from when ADTL asks.
+     * Must be longer than gateway.approvals.timeoutSeconds. Default 900 (15 minutes).
+     */
+    ttlSeconds: z.number().int().positive().max(86_400).optional(),
+  })
+  .strict();
+export type ConfirmationsConfig = z.infer<typeof ConfirmationsConfigSchema>;
+
+/** Default for confirmations.ttlSeconds. */
+export const DEFAULT_CONFIRMATION_TTL_SECONDS = 900;
+
 export const AdtlConfigSchema = z
   .object({
     /** Label for results with no matching rule. Restrictive by default. */
@@ -146,6 +160,8 @@ export const AdtlConfigSchema = z
     ledger: LedgerConfigSchema.prefault({}),
     /** Interop with FIDES / fides-gateway: also emit labels in its `_meta["com.github.ifc/labels"]` form. */
     fides: FidesConfigSchema.prefault({}),
+    /** "ask" confirmations: how long an approval stays usable. */
+    confirmations: ConfirmationsConfigSchema.prefault({}),
     /** Settings for adtl-gateway (upstream servers, audit log). Validated by the gateway, ignored here. */
     gateway: z.unknown().optional(),
   })
