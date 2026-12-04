@@ -46,6 +46,26 @@ export function callHash(server: string, tool: string, args: unknown): string {
   return digest({ server, tool, arguments: args ?? {} });
 }
 
+/** The parts of a tools/list entry that tell a human or a model what the tool does. */
+export interface ToolDefinition {
+  title?: unknown;
+  description?: unknown;
+  inputSchema?: unknown;
+  outputSchema?: unknown;
+  annotations?: unknown;
+}
+
+/**
+ * Hash of a tool's definition as its server advertised it: title,
+ * description, input and output schema, and annotations. Not the name, which
+ * the call binding already covers, and which gateways may rename. A new
+ * optional field in the input schema changes it as much as a new description.
+ */
+export function toolDefinitionHash(tool: ToolDefinition): string {
+  const { title, description, inputSchema, outputSchema, annotations } = tool;
+  return digest({ title, description, inputSchema, outputSchema, annotations });
+}
+
 /** What a SEP-2624 confirmation is bound to: one payload, in one phase, sent to (or received from) one peer. */
 export interface CallBinding {
   event: string;

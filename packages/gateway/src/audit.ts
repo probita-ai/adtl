@@ -47,7 +47,7 @@ export interface AuditEntry {
    * Present when an approved call ran on a confirmation: when it was asked, when it would
    * have expired, the ttl that applied and where it came from, and how old it was when used.
    */
-  confirmation?: { id: string; issuedAt: string; expiresAt: string; ttlMs: number; ttlFrom: "config" | "default"; ageMs: number };
+  confirmation?: { id: string; issuedAt: string; expiresAt: string; ttlMs: number; ttlFrom: "config" | "default"; ageMs: number; toolDefinitionHash?: string };
   reason?: string;
   matched?: unknown;
   callHash?: unknown;
