@@ -40,6 +40,8 @@
  *   resource        resource URI, if the payload does not carry it
  *   prompt          prompt name, if the payload does not carry it
  *   toolAnnotations MCP tool annotations from tools/list, e.g. { openWorldHint: true }
+ *   toolDefinitionHash  hash of the tool's tools/list entry (@adtl/labels toolDefinitionHash);
+ *                   a confirmation is bound to it, so it stops working if the definition changes
  */
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -109,6 +111,7 @@ const CONFIG_SCHEMA: InterceptorDefinition["configSchema"] = {
     resource: { type: "string", description: "Resource URI, if the payload does not carry it" },
     prompt: { type: "string", description: "Prompt name, if the payload does not carry it" },
     toolAnnotations: { type: "object", description: "MCP tool annotations from tools/list" },
+    toolDefinitionHash: { type: "string", description: "Hash of the tool's tools/list entry; confirmations are bound to it" },
   },
 };
 
@@ -145,6 +148,7 @@ const InvocationConfigSchema = z
     resource: z.string().min(1).optional(),
     prompt: z.string().min(1).optional(),
     toolAnnotations: z.object({ openWorldHint: z.boolean().optional() }).passthrough().optional(),
+    toolDefinitionHash: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
   })
   .passthrough();
 /** Config with the server resolved (from `config.server`, else `context.target`). */
@@ -204,7 +208,10 @@ export class InMemoryUsedConfirmations implements UsedConfirmationStore {
   }
 }
 
-/** Token format: adtlc2.<issued at, s>.<expires at, s>.<HMAC>. */
+/**
+ * Token format: adtlc2.<issued at, s>.<expires at, s>.<tool definition>.<HMAC>,
+ * where the tool definition is the first 32 hex digits of its hash, or "-" if the invoker sent none.
+ */
 const CONFIRMATION_TOKEN_PREFIX = "adtlc2";
 
 /** What an accepted confirmation was: recorded in the audit log, so the bound that applied travels with the call. */
@@ -219,6 +226,13 @@ export interface ConfirmedCall {
   ttlFrom: "config" | "default";
   /** Time from asking to this use. */
   ageMs: number;
+  /** The tool definition hash the confirmation was bound to, if the invoker sent one. */
+  toolDefinitionHash?: string;
+}
+
+/** The tool definition as it appears in a token. */
+function definitionTag(hash: string | undefined): string {
+  return hash === undefined ? "-" : hash.slice("sha256:".length, "sha256:".length + 32);
 }
 
 export class AdtlInterceptors {
@@ -493,7 +507,7 @@ export class AdtlInterceptors {
 
     const extra: Record<string, unknown> = {};
     if (params.context?.confirmations?.length) {
-      const confirmed = this.acceptConfirmation(params, hash, sessionId);
+      const confirmed = this.acceptConfirmation(params, hash, sessionId, config.toolDefinitionHash);
       if (typeof confirmed !== "string") {
         extra.confirmed = confirmed;
         return this.decision(params, "allow", `Confirmed by a human: ${d.reason}`, d.matched, hash, session, extra);
@@ -502,7 +516,7 @@ export class AdtlInterceptors {
     }
     // Who may answer: the gateway reaches only these roles' members.
     if (d.approvers) extra.approvers = d.approvers;
-    const confirmation = this.confirmationRequest(d.reason, hash, sessionId);
+    const confirmation = this.confirmationRequest(d.reason, hash, sessionId, config.toolDefinitionHash);
     return this.decision(params, "ask", d.reason, d.matched, hash, session, extra, confirmation);
   }
 
@@ -512,11 +526,12 @@ export class AdtlInterceptors {
     return this.sessions.hasPrivateValue(sessionId, secretFingerprints(args ?? {}));
   }
 
-  private confirmationRequest(reason: string, hash: string, sessionId: string): ConfirmationRequest {
+  private confirmationRequest(reason: string, hash: string, sessionId: string, definition: string | undefined): ConfirmationRequest {
     const id = randomUUID();
     const iat = Math.floor(this.clock().getTime() / 1000);
     const exp = iat + Math.ceil(this.ttlMs / 1000);
-    const token = `${CONFIRMATION_TOKEN_PREFIX}.${iat}.${exp}.${this.mac(id, hash, sessionId, iat, exp)}`;
+    const def = definitionTag(definition);
+    const token = `${CONFIRMATION_TOKEN_PREFIX}.${iat}.${exp}.${def}.${this.mac(id, hash, sessionId, iat, exp, def)}`;
     return { id, reason, callHash: hash, expiresAt: new Date(exp * 1000).toISOString(), token };
   }
 
@@ -526,17 +541,20 @@ export class AdtlInterceptors {
    * It has expired once past the expiry it was issued with, or once older than
    * the current ttl, so a lowered ttl also applies to confirmations already issued.
    */
-  private acceptConfirmation(params: InvocationParams, hash: string, sessionId: string): ConfirmedCall | string {
+  private acceptConfirmation(params: InvocationParams, hash: string, sessionId: string, definition: string | undefined): ConfirmedCall | string {
     const c = params.context!.confirmations!.find((x) => x.interceptor === POLICY_INTERCEPTOR);
     if (!c) return `no confirmation from ${POLICY_INTERCEPTOR}`;
     if (c.callHash !== hash) return "the confirmation is for a different call";
     const parts = (c.token ?? "").split(".");
-    if (parts.length !== 4 || parts[0] !== CONFIRMATION_TOKEN_PREFIX || !/^\d+$/.test(parts[1]!) || !/^\d+$/.test(parts[2]!)) return "invalid token";
+    if (parts.length !== 5 || parts[0] !== CONFIRMATION_TOKEN_PREFIX || !/^\d+$/.test(parts[1]!) || !/^\d+$/.test(parts[2]!)) return "invalid token";
     const iat = Number(parts[1]);
     const exp = Number(parts[2]);
-    const expected = Buffer.from(this.mac(c.id, hash, sessionId, iat, exp));
-    const given = Buffer.from(parts[3]!);
+    const def = parts[3]!;
+    const expected = Buffer.from(this.mac(c.id, hash, sessionId, iat, exp, def));
+    const given = Buffer.from(parts[4]!);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return "invalid token";
+    // The token is authentic; was it issued for the tool as it is defined now?
+    if (def !== definitionTag(definition)) return "the tool's definition changed after it was approved";
     const now = this.clock().getTime();
     if (now > exp * 1000 || now - iat * 1000 > this.ttlMs) return "the confirmation has expired";
     if (this.usedConfirmations.has(c.id)) return "the confirmation was already used";
@@ -550,11 +568,12 @@ export class AdtlInterceptors {
       ttlMs: (exp - iat) * 1000,
       ttlFrom: this.ttlFrom,
       ageMs: Math.max(0, now - iat * 1000),
+      ...(definition !== undefined ? { toolDefinitionHash: definition } : {}),
     };
   }
 
-  private mac(id: string, hash: string, sessionId: string, iat: number, exp: number): string {
-    return createHmac("sha256", this.secret).update(`${id}\n${hash}\n${sessionId}\n${iat}\n${exp}`).digest("base64url");
+  private mac(id: string, hash: string, sessionId: string, iat: number, exp: number, def: string): string {
+    return createHmac("sha256", this.secret).update(`${id}\n${hash}\n${sessionId}\n${iat}\n${exp}\n${def}`).digest("base64url");
   }
 
   private decision(

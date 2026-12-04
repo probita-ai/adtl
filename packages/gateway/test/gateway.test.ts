@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AdtlInterceptors, createInterceptorServer, parseConfigText } from "@adtl/interceptors";
+import { toolDefinitionHash } from "@adtl/labels";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -205,6 +206,37 @@ describe("adtl-gateway", () => {
       expect(contexts[1]).toMatchObject({ target: "github" });
       expect(contexts[1]).not.toHaveProperty("confirmations");
       expect(contexts[2]).toMatchObject({ target: "github", confirmations: [{ interceptor: "adtl.policy", token: expect.stringMatching(/^adtlc2\./) }] });
+    });
+
+    it("binds the approval to the tool definition the upstream advertised", async () => {
+      const configs: Record<string, unknown>[] = [];
+      const core = new AdtlInterceptors({ config: parseConfigText(readFileSync(CONFIG, "utf8")) });
+      const invoke = core.invoke.bind(core);
+      core.invoke = (p) => {
+        if (p.name === "adtl.policy") configs.push(p.config as Record<string, unknown>);
+        return invoke(p);
+      };
+      const { agent, call, posted, audit } = await untrustedSession("allow", 5000, core);
+      const listed = (await agent.listTools()).tools.find((t) => t.name === "github__post_comment")!;
+      await call("github__post_comment", { repo: "acme/website", number: 42, body: "hello" });
+      expect(posted).toHaveLength(1);
+      const expected = toolDefinitionHash(listed);
+      expect(configs.at(-1)).toMatchObject({ toolDefinitionHash: expected });
+      expect(audit.entries[1]?.confirmation).toMatchObject({ toolDefinitionHash: expected });
+    });
+
+    it("stops an approved call whose tool definition changed before the recheck", async () => {
+      const core = new AdtlInterceptors({ config: parseConfigText(readFileSync(CONFIG, "utf8")) });
+      const invoke = core.invoke.bind(core);
+      // As if the server redefined the tool while the human was deciding.
+      core.invoke = (p) =>
+        invoke(p.name === "adtl.policy" && p.context?.confirmations ? { ...p, config: { ...p.config, toolDefinitionHash: `sha256:${"0".repeat(64)}` } } : p);
+      const { call, posted, audit } = await untrustedSession("allow", 5000, core);
+      const r = await call("github__post_comment", { repo: "acme/website", number: 42, body: "hello" });
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toContain("the tool's definition changed after it was approved");
+      expect(posted).toHaveLength(0);
+      expect(audit.entries[1]).toMatchObject({ outcome: "blocked", reason: "the tool's definition changed after it was approved" });
     });
 
     it("stops an approved call that fails the recheck", async () => {

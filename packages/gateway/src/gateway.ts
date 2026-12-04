@@ -54,7 +54,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { InvocationContext } from "@adtl/interceptors";
-import { callBindingHash } from "@adtl/labels";
+import { callBindingHash, toolDefinitionHash } from "@adtl/labels";
 import type { ApprovalBroker, ApprovalResult } from "./approvals.js";
 import { ElicitationChannel, supportsElicitation } from "./elicitation.js";
 import type { TotpVerifier } from "./totp.js";
@@ -72,6 +72,8 @@ interface Route {
   upstream: string;
   tool: string;
   annotations?: Tool["annotations"];
+  /** Hash of the tool's tools/list entry, which approvals are bound to. */
+  definitionHash: string;
 }
 
 interface PromptRoute {
@@ -176,7 +178,10 @@ function confirmationOf(confirmed: unknown): AuditEntry["confirmation"] {
   const c = confirmed as Record<string, unknown>;
   if (typeof c.id !== "string" || typeof c.issuedAt !== "string" || typeof c.expiresAt !== "string") return undefined;
   if (typeof c.ttlMs !== "number" || typeof c.ageMs !== "number" || (c.ttlFrom !== "config" && c.ttlFrom !== "default")) return undefined;
-  return { id: c.id, issuedAt: c.issuedAt, expiresAt: c.expiresAt, ttlMs: c.ttlMs, ttlFrom: c.ttlFrom, ageMs: c.ageMs };
+  return {
+    id: c.id, issuedAt: c.issuedAt, expiresAt: c.expiresAt, ttlMs: c.ttlMs, ttlFrom: c.ttlFrom, ageMs: c.ageMs,
+    ...(typeof c.toolDefinitionHash === "string" ? { toolDefinitionHash: c.toolDefinitionHash } : {}),
+  };
 }
 
 export class AdtlGateway {
@@ -339,7 +344,7 @@ export class AdtlGateway {
     const routes = new Map<string, Route>();
     const tools = all.map(({ upstream, item: t }) => {
       const name = `${upstream}${TOOL_SEPARATOR}${t.name}`;
-      routes.set(name, { upstream, tool: t.name, ...(t.annotations ? { annotations: t.annotations } : {}) });
+      routes.set(name, { upstream, tool: t.name, ...(t.annotations ? { annotations: t.annotations } : {}), definitionHash: toolDefinitionHash(t) });
       return { ...t, name };
     });
     this.routes = routes;
@@ -543,6 +548,7 @@ export class AdtlGateway {
     const config: Record<string, unknown> = {
       server: route.upstream,
       ...(route.annotations ? { toolAnnotations: route.annotations } : {}),
+      toolDefinitionHash: route.definitionHash,
     };
     const base = { sessionId: this.sessionId, ...this.agent, event: "tools/call" as const, server: route.upstream, tool: route.tool };
     let denied: Denial | undefined;
