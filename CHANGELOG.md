@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.0 — experimental
+
+Retrying a write without running it twice. A tool can now say where its idempotency key goes and how to read back whether a call ran. ADTL then puts a key on every call and reuses it when the same call is retried after the connection dropped. If it finds the earlier call ran, it doesn't run it again. This finishes [#72](https://github.com/probita-ai/adtl/issues/72); 0.9.0 had the first part, the `unknown` outcome.
+
+### Upgrading
+- Nothing to change. The new rule is opt-in per tool, and tools without it behave as in 0.9.0.
+- Signed receipts have a new count, `recognized`. Receipts signed before still verify.
+
+### `@adtl/labels`
+- Tool rule `idempotency: { keyInto, readBack? }`: `keyInto` is a JSON Pointer to the argument that carries the key, and `readBack` is a read tool with JSON Pointers into the call's arguments, shaped like `snapshot`. `IdempotencyRuleSchema` is exported.
+
+### `@adtl/gateway`
+- Tools with an `idempotency` rule get a random key at `keyInto` on every call. It is written after every check, so the call hash and the approval are those of the agent's call, and a key the agent set is replaced. Audit entries record `idempotencyKey`. `setPointer()` is exported.
+- An identical call sent again after an `unknown` outcome reuses the earlier key, so an upstream that deduplicates on it runs the call once. The approval request says so (`sameIdempotencyKey`).
+- With `readBack`, when the connection fails after sending, the gateway reads back once and looks for the key:
+  - found: the call is logged as `forwarded`, and the agent is told it ran and not to send it again.
+  - not found: it stays `unknown`.
+  - Either way the entry records `readBack: { tool, found, afterMs, error? }`.
+- A later identical call reads back first. If the key is there, the call is logged with the new outcome `recognized` and is neither run nor asked about again.
+- Read-back results go to nobody, so they don't label the session.
+- Receipts count `recognized`.
+- Unknown outcomes are remembered while the gateway runs. After a restart, a retry gets a new key, and the earlier `unknown` entry stays in the audit log.
+- `examples/fake-github`: a `comments` mode (post_comment takes an optional `client_token`, plus a `list_comments` tool) and `honourTokens`.
+
 ## 0.9.0 — experimental
 
 What a human's approval covers, and for how long. An approval is now bound to the tool's definition and to what the call's references point at, expires after 15 minutes instead of 2 hours, and leaves a receipt saying which bound applied. Approvers in the MCP client see the call's arguments exactly as checked. A call whose connection drops after it was sent is logged as `unknown`, never as blocked. All of these came from the comments on the approvals post on dev.to.
