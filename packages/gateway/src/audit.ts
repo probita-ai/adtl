@@ -34,7 +34,14 @@ export interface AuditEntry {
    * "upstream_error": the upstream answered with an error. "unknown": the connection failed or timed
    * out after the call was sent, so it may or may not have run. Never "blocked", which says it didn't.
    */
-  outcome: "forwarded" | "blocked" | "asked" | "upstream_error" | "unknown";
+  outcome: "forwarded" | "blocked" | "asked" | "upstream_error" | "unknown" | "recognized";
+  /**
+   * Tools with an `idempotency` rule: the key ADTL sent with the call (the same key on a retry after
+   * an unknown outcome), and what reading back found. "recognized" outcomes did not run again:
+   * reading back showed the earlier, identical call had already taken effect.
+   */
+  idempotencyKey?: string;
+  readBack?: { tool: string; found: boolean; afterMs: number; error?: string };
   /** Present when an identical earlier call (same call hash) ended with outcome "unknown": when it was. */
   previousOutcomeUnknown?: string;
   /** Present when the entry was written by the Claude Code hook rather than the gateway. */

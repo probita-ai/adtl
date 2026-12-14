@@ -378,6 +378,7 @@ export async function startGateway(
       ...(approverMembers.size ? { approverRoles: approverMembers } : {}),
       ...(loaded.gateway.approvals?.elicitation ? { elicitApprovals: true } : {}),
       snapshotRule: (server, tool) => loaded.labels.servers[server]?.tools[tool]?.snapshot,
+      idempotencyRule: (server, tool) => loaded.labels.servers[server]?.tools[tool]?.idempotency,
       logger: log,
     });
     // Let sinks already dispatched finish (each is bounded by its timeout) before their clients close.

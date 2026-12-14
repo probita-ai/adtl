@@ -35,6 +35,8 @@ export interface ApprovalRequest {
   approvers?: string[];
   /** When an identical earlier call ended with an unknown outcome: it may already have run. */
   previousOutcomeUnknown?: string;
+  /** The retry carries the earlier call's idempotency key, so an upstream that honours it runs it once. */
+  sameIdempotencyKey?: boolean;
   createdAt: Date;
   expiresAt: Date;
 }
@@ -78,10 +80,12 @@ export function callRef(callHash: string): string {
 }
 
 /** The warning every channel shows when an identical call may already have run. */
-export function retryWarning(request: Pick<ApprovalRequest, "previousOutcomeUnknown">): string {
-  return request.previousOutcomeUnknown
-    ? `\n\nWarning: an identical call at ${request.previousOutcomeUnknown} may already have run (the connection failed after it was sent). Approving may do it twice.`
-    : "";
+export function retryWarning(request: Pick<ApprovalRequest, "previousOutcomeUnknown" | "sameIdempotencyKey">): string {
+  if (!request.previousOutcomeUnknown) return "";
+  const what = `\n\nWarning: an identical call at ${request.previousOutcomeUnknown} may already have run (the connection failed after it was sent).`;
+  return request.sameIdempotencyKey
+    ? `${what} ADTL sends it again with the same idempotency key, so a server that honours the key runs it once; one that doesn't would run it twice.`
+    : `${what} Approving may do it twice.`;
 }
 
 /** Error message plus its cause, e.g. "fetch failed (ECONNRESET)". */

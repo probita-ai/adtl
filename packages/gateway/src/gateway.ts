@@ -54,7 +54,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { InvocationContext } from "@adtl/interceptors";
-import { callBindingHash, canonicalize, digest, toolDefinitionHash, type SnapshotRule } from "@adtl/labels";
+import { callBindingHash, canonicalize, digest, toolDefinitionHash, type IdempotencyRule, type SnapshotRule } from "@adtl/labels";
 import type { ApprovalBroker, ApprovalResult } from "./approvals.js";
 import { ElicitationChannel, supportsElicitation } from "./elicitation.js";
 import type { TotpVerifier } from "./totp.js";
@@ -124,6 +124,24 @@ export interface AdtlGatewayOptions {
   agent?: { id: string; type?: string };
   /** The tool rule's `snapshot`, for tools whose arguments are references (see @adtl/labels SnapshotRule). */
   snapshotRule?: (server: string, tool: string) => SnapshotRule | undefined;
+  /** The tool rule's `idempotency`, for write tools that can be retried safely (see @adtl/labels IdempotencyRule). */
+  idempotencyRule?: (server: string, tool: string) => IdempotencyRule | undefined;
+}
+
+/**
+ * A copy of `doc` with `value` at the RFC 6901 pointer `pointer`, creating
+ * missing parent objects. Throws if a parent is not an object.
+ */
+export function setPointer(doc: Record<string, unknown>, pointer: string, value: unknown): Record<string, unknown> {
+  const keys = pointer.slice(1).split("/").map((k) => k.replace(/~1/g, "/").replace(/~0/g, "~"));
+  const set = (obj: Record<string, unknown>, i: number): Record<string, unknown> => {
+    const key = keys[i]!;
+    if (i === keys.length - 1) return { ...obj, [key]: value };
+    const child = Object.hasOwn(obj, key) ? obj[key] : {};
+    if (typeof child !== "object" || child === null || Array.isArray(child)) throw new Error(`${pointer}: ${keys.slice(0, i + 1).join("/")} is not an object`);
+    return { ...obj, [key]: set(child as Record<string, unknown>, i + 1) };
+  };
+  return set(doc, 0);
 }
 
 /** Resolve an RFC 6901 JSON Pointer in `doc`; undefined if it doesn't resolve. */
@@ -224,11 +242,12 @@ export class AdtlGateway {
   private readonly elicitApprovals: boolean;
   private readonly totp: TotpVerifier | undefined;
   private readonly snapshotRule: ((server: string, tool: string) => SnapshotRule | undefined) | undefined;
+  private readonly idempotencyRule: ((server: string, tool: string) => IdempotencyRule | undefined) | undefined;
   /** The server the agent is connected to, for elicitation. */
   private server: Server | undefined;
   private routes = new Map<string, Route>();
-  /** Call hashes whose last attempt ended with an unknown outcome, and when. */
-  private readonly unknownOutcomes = new Map<string, string>();
+  /** Call hashes whose last attempt ended with an unknown outcome: when, and the idempotency key it carried. */
+  private readonly unknownOutcomes = new Map<string, { at: string; key?: string }>();
   private promptRoutes = new Map<string, PromptRoute>();
   /** Resource URI → the upstreams that list it. */
   private resourceRoutes = new Map<string, Set<string>>();
@@ -248,6 +267,29 @@ export class AdtlGateway {
     this.elicitApprovals = opts.elicitApprovals === true;
     this.totp = opts.totp;
     this.snapshotRule = opts.snapshotRule;
+    this.idempotencyRule = opts.idempotencyRule;
+  }
+
+  /**
+   * Look for an idempotency key in what the rule's read-back tool returns.
+   * Like snapshots, the result goes to nobody and doesn't label the session.
+   */
+  private async readBack(client: Client, rule: SnapshotRule, args: Record<string, unknown>, key: string): Promise<NonNullable<AuditEntry["readBack"]>> {
+    const started = performance.now();
+    const built: Record<string, unknown> = {};
+    const took = () => Math.round(performance.now() - started);
+    for (const [name, pointer] of Object.entries(rule.arguments)) {
+      const v = resolvePointer(args, pointer);
+      if (v === undefined) return { tool: rule.tool, found: false, afterMs: took(), error: `argument ${pointer || '""'} is missing` };
+      built[name] = v;
+    }
+    try {
+      const r = (await client.callTool({ name: rule.tool, arguments: built })) as CallToolResult;
+      if (r.isError) return { tool: rule.tool, found: false, afterMs: took(), error: `${rule.tool} returned an error` };
+      return { tool: rule.tool, found: canonicalize(r.structuredContent ?? r.content ?? null).includes(key), afterMs: took() };
+    } catch (err) {
+      return { tool: rule.tool, found: false, afterMs: took(), error: `${rule.tool} failed: ${(err as Error).message}` };
+    }
   }
 
   /**
@@ -637,6 +679,24 @@ export class AdtlGateway {
     let approval: ApprovalResult | undefined;
     let confirmation: AuditEntry["confirmation"];
     let snapshot: AuditEntry["snapshot"];
+
+    // A retry of a call whose outcome was unknown: if reading back shows it already ran, don't run it again (or ask anyone).
+    const idem = this.idempotencyRule?.(route.upstream, route.tool);
+    const policyHash = typeof policy.callHash === "string" ? policy.callHash : undefined;
+    const prior = policyHash !== undefined ? this.unknownOutcomes.get(policyHash) : undefined;
+    if (idem?.readBack && prior?.key && req.blocked?.decision !== "block") {
+      const found = await this.readBack(client, idem.readBack, (req.payload as typeof requestPayload).params.arguments, prior.key);
+      if (found.found) {
+        this.unknownOutcomes.delete(policyHash!);
+        finish({ outcome: "recognized", callHash: policy.callHash, previousOutcomeUnknown: prior.at, idempotencyKey: prior.key, readBack: found, warnings: req.warnings });
+        this.log.info(`${name}: recognized as already run (read back ${idem.readBack.tool})`);
+        return {
+          content: [{ type: "text", text: `This call already ran: the identical call at ${prior.at} took effect (ADTL found it by reading back ${idem.readBack.tool}). It was not run again. Its result is not available.` }],
+          _meta: { [GATEWAY_DECISION_KEY]: { reason: "recognized", previousOutcomeUnknown: prior.at } },
+        };
+      }
+    }
+
     if (req.blocked) {
       const b = req.blocked;
       // What the agent sees; the confirmation token stays inside the gateway.
@@ -674,7 +734,7 @@ export class AdtlGateway {
             matched,
             ...(policy.sessionLabel !== undefined ? { sessionLabel: policy.sessionLabel } : {}),
             ...(approvers ? { approvers } : {}),
-            ...(this.unknownOutcomes.has(hash) ? { previousOutcomeUnknown: this.unknownOutcomes.get(hash)! } : {}),
+            ...(this.unknownOutcomes.has(hash) ? { previousOutcomeUnknown: this.unknownOutcomes.get(hash)!.at, ...(idem && this.unknownOutcomes.get(hash)!.key ? { sameIdempotencyKey: true } : {}) } : {}),
           }, elicit),
         );
         this.log.info(`ask ${name}: ${approval.outcome}`);
@@ -728,15 +788,28 @@ export class AdtlGateway {
         return textError(blockedMessage(b), { ...shown, callHash: policy.callHash });
       }
     }
-    const forwarded = (req.payload as typeof requestPayload).params;
+    let forwarded = (req.payload as typeof requestPayload).params;
     const decision = policy["adtl/decision"] as string | undefined;
-    const callHash = typeof policy.callHash === "string" ? policy.callHash : undefined;
+    const callHash = policyHash;
     const earlier = callHash !== undefined ? this.unknownOutcomes.get(callHash) : undefined;
+    // The idempotency key: a retry after an unknown outcome reuses the earlier call's key. Added after every check,
+    // so the call hash (and the approval) stay those of the agent's call.
+    const idempotencyKey = idem ? (earlier?.key ?? randomUUID()) : undefined;
+    if (idem && idempotencyKey) {
+      try {
+        forwarded = { ...forwarded, arguments: setPointer(forwarded.arguments ?? {}, idem.keyInto, idempotencyKey) };
+      } catch (err) {
+        const reason = `could not add the idempotency key (${(err as Error).message})`;
+        finish({ outcome: "blocked", reason, callHash: policy.callHash, warnings: req.warnings });
+        return textError(`ADTL stopped this call: ${reason}. The call was not run.`, { reason });
+      }
+    }
     const approved = {
       ...(approval ? { approval } : {}),
       ...(confirmation ? { confirmation } : {}),
       ...(snapshot ? { snapshot } : {}),
-      ...(earlier ? { previousOutcomeUnknown: earlier } : {}),
+      ...(earlier ? { previousOutcomeUnknown: earlier.at } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     };
     const audit = this.invoker.modeOverride === "audit";
     // Only set in audit mode, for calls the policy would have stopped.
@@ -755,9 +828,20 @@ export class AdtlGateway {
     } catch (err) {
       const reason = (err as Error).message;
       const unknown = outcomeUnknown(err);
-      finish({ outcome: unknown ? "unknown" : "upstream_error", ...(decision ? { decision } : {}), ...approved, reason, callHash: policy.callHash, ...(audit ? { mode: "audit" as const } : {}), warnings: req.warnings });
+      // The connection failed after sending: reading back may show the call took effect.
+      const found = unknown && idem?.readBack && idempotencyKey ? await this.readBack(client, idem.readBack, forwarded.arguments ?? {}, idempotencyKey) : undefined;
+      if (found?.found) {
+        if (callHash !== undefined) this.unknownOutcomes.delete(callHash);
+        finish({ outcome: "forwarded", ...(decision ? { decision } : {}), ...approved, reason, readBack: found, callHash: policy.callHash, ...(audit ? { mode: "audit" as const } : {}), warnings: req.warnings });
+        this.log.warn(`${name}: connection failed after sending, but reading back ${found.tool} shows it ran`);
+        return {
+          content: [{ type: "text", text: `The connection to the ${route.upstream} server failed after the call was sent (${reason}), but ADTL read back ${found.tool} and found the call: it ran once. Its result is not available. Don't send it again.` }],
+          _meta: { [GATEWAY_DECISION_KEY]: { reason: "ran_result_lost" } },
+        };
+      }
+      finish({ outcome: unknown ? "unknown" : "upstream_error", ...(decision ? { decision } : {}), ...approved, reason, ...(found ? { readBack: found } : {}), callHash: policy.callHash, ...(audit ? { mode: "audit" as const } : {}), warnings: req.warnings });
       if (!unknown) return textError(`The ${route.upstream} server returned an error: ${reason}`, { reason: "upstream_error" });
-      if (callHash !== undefined) this.unknownOutcomes.set(callHash, context.timestamp!);
+      if (callHash !== undefined) this.unknownOutcomes.set(callHash, { at: context.timestamp!, ...(idempotencyKey ? { key: idempotencyKey } : {}) });
       this.log.warn(`${name}: outcome unknown (${reason})`);
       return textError(
         `The connection to the ${route.upstream} server failed after the call was sent (${reason}), so ADTL can't tell whether it ran. ` +

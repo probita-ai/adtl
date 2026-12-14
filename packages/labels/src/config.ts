@@ -49,6 +49,21 @@ export const SnapshotRuleSchema = z
   .strict();
 export type SnapshotRule = z.infer<typeof SnapshotRuleSchema>;
 
+/**
+ * Retrying write tools safely. ADTL writes a key into each call at `keyInto`
+ * (a JSON Pointer into the arguments) and reuses it when an identical call is
+ * sent again after its outcome was unknown, so an upstream that deduplicates
+ * on it runs the call once. With `readBack`, ADTL looks for the key in what a
+ * read tool on the same server returns, to recognise a call that already ran.
+ */
+export const IdempotencyRuleSchema = z
+  .object({
+    keyInto: z.string().regex(/^\/.+/, 'must be a JSON Pointer to an argument, e.g. "/client_token"'),
+    readBack: SnapshotRuleSchema.optional(),
+  })
+  .strict();
+export type IdempotencyRule = z.infer<typeof IdempotencyRuleSchema>;
+
 export const ToolRuleSchema = z
   .object({
     /** Integrity of this tool's results. */
@@ -75,6 +90,8 @@ export const ToolRuleSchema = z
      * just before sending, and stops the call if it changed in between.
      */
     snapshot: SnapshotRuleSchema.optional(),
+    /** Write tools: an idempotency key, and optionally a read tool to recognise a call that already ran. */
+    idempotency: IdempotencyRuleSchema.optional(),
   })
   .strict();
 export type ToolRule = z.infer<typeof ToolRuleSchema>;
