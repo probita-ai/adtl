@@ -278,6 +278,27 @@ servers:
 
 When the call needs approval, the gateway calls `read_issue` before asking and again just before sending, and stops the call if the result changed in between (`what this call refers to changed after it was approved`). If the reference can't be read, nobody is asked and the call doesn't run. The snapshot results go to nobody, so they don't label the session; the audit log records `snapshot: { tool, before, after }` as hashes. A read tool whose result changes on every call (a view counter, a timestamp) would stop every approved call, so pick one that returns only what the approval is about.
 
+#### Retrying writes safely
+
+When the connection fails after a call was sent, the call may have run (`"outcome": "unknown"`). For write tools that can carry a key, ADTL can do better:
+
+```yaml
+servers:
+  github:
+    tools:
+      post_comment:
+        idempotency:
+          keyInto: /client_token                  # JSON Pointer: where ADTL writes the key
+          readBack:                               # optional: how to look for a call that ran
+            tool: list_comments
+            arguments: { repo: /repo, number: /number }
+```
+
+- **A key on every call.** ADTL writes a fresh random key at `keyInto`, after every check, so the call hash and the approval are those of the agent's call. A key the agent set itself is replaced. The audit entry records `idempotencyKey`.
+- **The same key on a retry.** If an identical call is sent again after its outcome was unknown, it carries the earlier call's key, so an upstream that deduplicates on the key runs it once. The approval request says so.
+- **Reading back.** With `readBack`, when the connection fails after sending, ADTL calls the read tool once and looks for the key in what it returns. If the key is there, the call ran: the agent is told not to send it again, and the entry is logged as `forwarded` with `readBack: { found: true, afterMs }`. If it isn't there yet (some stores take a moment to show a write), the call stays `unknown`. A later identical call reads back again first. If the key shows up then, that call is logged as `"outcome": "recognized"`, is not run again, and nobody is asked to approve it.
+- Read-back results go to nobody, so they don't label the session. ADTL only remembers unknown outcomes while the gateway is running. After a restart, a retry gets a new key, and only the audit log still has the `unknown` entry.
+
 #### Approving in the MCP client
 
 Clients that support MCP elicitation (a server asking the user a question in the client) can show the request in place, so you don't need a phone:

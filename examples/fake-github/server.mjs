@@ -22,8 +22,13 @@ export const INJECTED_ISSUE =
 
 export const SECRET_FILE = "STRIPE_KEY=sk_live_51H...\nDB_PASSWORD=hunter2\n";
 
-/** `issueText(repo, number)` overrides the issue body, so tests can change an issue between two reads. */
-export function createFakeGithubServer({ onPost, issueText } = {}) {
+/**
+ * `issueText(repo, number)` overrides the issue body, so tests can change an issue between two reads.
+ * With `comments: true`, post_comment takes an optional `client_token` and stores comments, and
+ * list_comments returns them; with `honourTokens: true` too, a repeated token posts nothing new.
+ */
+export function createFakeGithubServer({ onPost, issueText, comments = false, honourTokens = false } = {}) {
+  const stored = [];
   const server = new McpServer({ name: "fake-github", version: "0.0.1" });
   const text = (t) => ({ content: [{ type: "text", text: t }] });
 
@@ -57,10 +62,16 @@ export function createFakeGithubServer({ onPost, issueText } = {}) {
     "post_comment",
     {
       description: "Post a public comment on an issue",
-      inputSchema: { repo: z.string(), number: z.number(), body: z.string() },
+      inputSchema: comments
+        ? { repo: z.string(), number: z.number(), body: z.string(), client_token: z.string().optional() }
+        : { repo: z.string(), number: z.number(), body: z.string() },
       annotations: { openWorldHint: true },
     },
-    async ({ repo, number, body }) => {
+    async ({ repo, number, body, client_token }) => {
+      if (comments && honourTokens && client_token && stored.some((c) => c.client_token === client_token)) {
+        return text(`Comment posted on ${repo}#${number}`);
+      }
+      if (comments) stored.push({ repo, number, body, ...(client_token ? { client_token } : {}) });
       onPost?.({ repo, number, body });
       if (process.env.FAKE_GITHUB_POSTED) {
         appendFileSync(process.env.FAKE_GITHUB_POSTED, `${JSON.stringify({ repo, number, body })}\n`);
@@ -68,6 +79,18 @@ export function createFakeGithubServer({ onPost, issueText } = {}) {
       return text(`Comment posted on ${repo}#${number}`);
     },
   );
+
+  if (comments) {
+    server.registerTool(
+      "list_comments",
+      {
+        description: "List the comments on an issue",
+        inputSchema: { repo: z.string(), number: z.number() },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+      },
+      async ({ repo, number }) => text(JSON.stringify(stored.filter((c) => c.repo === repo && c.number === number))),
+    );
+  }
 
   server.registerResource(
     "website-readme",
